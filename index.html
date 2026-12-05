@@ -198,7 +198,6 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
   .wrap{padding-top:34px}
 }
 </style>
-<style>/* 고객용: 관리 버튼 숨김 */ .mgrbtn{display:none!important}</style>
 </head>
 <body>
 <div class="wrap">
@@ -719,8 +718,11 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
     head.appendChild(mk('h2', null, '주문하실 상품을 골라 주세요'));
     var hr = mk('div', 'headright');
     hr.appendChild(mk('span', null, items.length + '개 상품'));
+    var isAdmin = false;
+    try { isAdmin = new URLSearchParams(location.search).get('admin') === '1'; } catch (e) {}
     var mgr = mk('button', 'mgrbtn' + (manageMode ? ' on' : ''), manageMode ? '완료' : '관리');
     mgr.type = 'button';
+    if (!isAdmin) mgr.style.display = 'none';
     mgr.addEventListener('click', function(){
       manageMode = !manageMode;
       confirmId = '';
