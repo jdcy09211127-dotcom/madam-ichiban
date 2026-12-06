@@ -1,0 +1,55 @@
+# Madam 이찌방 — 30분마다 등록 상품 전체의 품절·재입고를 확인해 gh-pages에 반영한다.
+# 피클 티켓을 쓰지 않는다(GitHub Actions 무료 실행). products.json의 모든 url을 확인하며,
+# 사이트가 늘어나도(10개, 20개…) products.json만 고치면 함께 돈다.
+#
+# 주의: schedule(cron)은 **기본 브랜치(main)** 의 워크플로우 파일로만 실행된다.
+#       이 저장소의 기본 브랜치는 main 이고, Pages가 서빙하는 브랜치는 gh-pages 라서
+#       아래 job은 gh-pages를 받아 그 안의 products.json을 고친 뒤 그 브랜치로 푸시한다.
+name: stock-sync
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # 30분마다 (UTC 기준, 매시 0분·30분)
+  workflow_dispatch:          # 필요할 때 손으로 한 번 돌리기
+
+permissions:
+  contents: write             # products.json 커밋·푸시에 필요
+
+concurrency:
+  group: stock-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 배포 브랜치(gh-pages) 받기
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          fetch-depth: 0
+
+      - name: 파이썬 준비
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 품절·재입고 확인 (products.json)
+        run: python3 scripts/sync_stock.py --file products.json
+
+      - name: 값이 바뀐 경우에만 커밋·푸시
+        run: |
+          if git diff --quiet -- products.json; then
+            echo "변경 없음 — 커밋하지 않습니다."
+            exit 0
+          fi
+          git config user.name "stock-sync-bot"
+          git config user.email "stock-sync-bot@users.noreply.github.com"
+          git add products.json
+          git commit -m "재고 자동 동기화 $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M')"
+          git push origin HEAD:gh-pages || {
+            echo "푸시가 거절됨 — 최신 gh-pages 위에 다시 얹어 한 번만 재시도합니다."
+            git pull --rebase origin gh-pages
+            git push origin HEAD:gh-pages
+          }
