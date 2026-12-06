@@ -589,6 +589,19 @@ def main(argv: list[str] | None = None) -> int:
         lines += ["", "확인 실패(기존 상태 유지): " + ", ".join(f"{e['name']} ({e['reason']})" for e in errors)]
     write_step_summary(lines)
 
+    # GitHub Actions 화면에 짧게 남긴다 (실행 자체는 초록으로 둔다).
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::notice::재고 확인 {summary['checked']}/{len(targets)} · 변경 {len(changed)}건")
+        for item in changed:
+            names = ", ".join(
+                f"{c['option'] or '상품 전체'}→{'품절' if c['to'] else '판매'}" for c in item["changes"]
+            )
+            print(f"::notice::{item['name']}: {names}")
+        for err in errors:
+            print(f"::warning::{err['name']} 재고를 확인하지 못했습니다 ({err['reason']})")
+        if not targets:
+            print("::notice::확인할 상품이 없습니다 (모두 수동 잠금이거나 url이 비어 있음).")
+
     # 데이터 문제는 실패로 만들지 않는다. 스크립트가 죽은 경우만 워크플로가 빨갛게 보이게 한다.
     return 0
 
