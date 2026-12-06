@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html lang="ko" data-wide>
 <head>
-<!-- gate:50-items -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
@@ -139,12 +138,6 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
 .headline h2{font-family:Hahmlet, Pretendard, serif; font-size:15.5px; font-weight:700}
 .headline span{font-size:11.5px; font-weight:700; color:var(--muted)}
 .headright{display:flex; align-items:center; gap:8px}
-.mgrbtn{border:1px solid var(--line2); background:var(--card); color:var(--ink2); border-radius:999px; padding:4px 10px; font:inherit; font-size:11px; font-weight:800; cursor:pointer}
-.mgrbtn.on{background:var(--ink); color:var(--paper); border-color:var(--ink)}
-.delbtn{flex:0 0 auto; border:1px solid rgba(184,52,42,.35); background:var(--stamp-soft); color:var(--stamp); border-radius:9px; padding:6px 10px; font:inherit; font-size:11.5px; font-weight:800; cursor:pointer}
-.delbtn.confirm{background:var(--stamp); color:#fff; border-color:var(--stamp)}
-.soldbtn{flex:0 0 auto; border:1px solid var(--line2); background:var(--paper2); color:var(--ink); border-radius:9px; padding:6px 9px; font:inherit; font-size:11.5px; font-weight:800; cursor:pointer}
-.soldbtn.isout{background:#e7f3ec; color:#1f6f4a; border-color:#b8dec7}
 .plist{display:grid; gap:9px}
 .pitem{
   display:flex; align-items:center; gap:11px; width:100%; text-align:left;
@@ -155,13 +148,6 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
 }
 .pitem:active,
 .pitem.pressing{transform:scale(.975); background:var(--paper2); border-color:var(--ink2); box-shadow:none}
-.pitem.manage{flex-direction:column; align-items:stretch; gap:10px}
-.pitem-top{display:flex; align-items:center; gap:11px; min-width:0}
-.pitem-act{display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px dashed var(--line)}
-.pitem-btns{display:flex; align-items:center; gap:6px}
-.pitem-opts{display:flex; flex-wrap:wrap; gap:5px}
-.optbtn{border:1px solid var(--line2); background:var(--paper2); color:var(--ink2); border-radius:999px; padding:4px 9px; font:inherit; font-size:11px; font-weight:700; cursor:pointer}
-.optbtn.out{background:var(--stamp-soft); color:var(--stamp); border-color:rgba(184,52,42,.35); text-decoration:line-through}
 .pthumb{width:84px; height:84px; flex:0 0 auto; border-radius:12px; overflow:hidden; background:#fff; border:1px solid var(--line); display:flex; align-items:center; justify-content:center; font-size:22px}
 .pthumb img{width:100%; height:100%; object-fit:contain; object-position:center; display:block}
 .pmeta{min-width:0; flex:1 1 auto; display:flex; flex-direction:column; gap:2px}
@@ -270,13 +256,6 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
     var s = String(Math.round(n));
     return s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   }
-  function checkedLabel(iso){
-    if (!iso) return '';
-    var d = new Date(iso);
-    if (isNaN(d.getTime())) return '';
-    var p2 = function(v){ return (v < 10 ? '0' : '') + v; };
-    return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ' 확인';
-  }
   function safeUrl(u){
     var s = String(u == null ? '' : u).trim();
     if (!s) return '';
@@ -285,8 +264,7 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
   function cleanOpt(s){ return String(s || '').replace(/（/g, '(').replace(/）/g, ')').replace(/\s*\(no\.\d+\)/gi, '').trim(); }
 
   /* GitHub Pages 정적 데이터 — ./products.json 에서 읽어옵니다 */
-  var __loadedItems = [];
-  function readItems(){ return __loadedItems.slice(); }
+  var cachedItems = [];
   function fetchProducts(cb){
     fetch('./products.json?t=' + Date.now(), { cache: 'no-store' })
       .then(function(r){ return r.ok ? r.json() : []; })
@@ -297,10 +275,10 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
           if (da !== db) return db - da;
           return String(a.name).localeCompare(String(b.name));
         });
-        __loadedItems = out;
+        cachedItems = out;
         cb(out);
       })
-      .catch(function(){ cb(__loadedItems); });
+      .catch(function(){ cb(cachedItems); });
   }
   function optionGroups(item){
     var o = item.options || {};
@@ -556,7 +534,6 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
       var dl = mk('div', 'sizes');
       groups.forEach(function(g){
         var label = g[0];
-        if (label === '사이즈') selected.hasSizes = true;
         var row = mk('div', 'row');
         row.appendChild(mk('dt', null, label));
         var dd = mk('dd');
@@ -634,8 +611,6 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
         qw.appendChild(qb);
         pb.appendChild(qw);
       }
-      var when = manageMode ? checkedLabel(item.checkedAt) : '';
-      if (when) pb.appendChild(mk('div', 'note', when));
       card.appendChild(pb);
     }
 
@@ -701,8 +676,6 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
     view.appendChild(card);
   }
 
-  var manageMode = false;
-  var confirmId = '';
   function renderList(items){
     parkOrderLink();
     if (shopEl) shopEl.hidden = false;
@@ -718,25 +691,13 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
     head.appendChild(mk('h2', null, '주문하실 상품을 골라 주세요'));
     var hr = mk('div', 'headright');
     hr.appendChild(mk('span', null, items.length + '개 상품'));
-    var isAdmin = false;
-    try { isAdmin = new URLSearchParams(location.search).get('admin') === '1'; } catch (e) {}
-    var mgr = mk('button', 'mgrbtn' + (manageMode ? ' on' : ''), manageMode ? '완료' : '관리');
-    mgr.type = 'button';
-    if (!isAdmin) mgr.style.display = 'none';
-    mgr.addEventListener('click', function(){
-      manageMode = !manageMode;
-      confirmId = '';
-      renderList(readItems());
-    });
-    hr.appendChild(mgr);
     head.appendChild(hr);
     view.appendChild(head);
 
     var list = mk('div', 'plist');
     items.forEach(function(item){
-      var b = mk(manageMode ? 'div' : 'button', 'pitem' + (manageMode ? ' manage' : ''));
-      if (!manageMode) b.type = 'button';
-      var topRow = manageMode ? mk('div', 'pitem-top') : b;
+      var b = mk('button', 'pitem');
+      b.type = 'button';
       var thumb = mk('div', 'pthumb');
       if (item.image) {
         var im = document.createElement('img');
@@ -748,122 +709,33 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
       } else {
         thumb.appendChild(mk('span', null, '🛍️'));
       }
-      topRow.appendChild(thumb);
+      b.appendChild(thumb);
 
       var meta = mk('div', 'pmeta');
       meta.appendChild(mk('b', null, String(item.name || '').replace(/\s*\(/g, '\n(')));
       var subText = item.soldOut === true ? '품절 · 주문 마감' : '주문 가능';
-      if (manageMode) {
-        var chk = checkedLabel(item.checkedAt);
-        if (chk) subText += ' · ' + chk;
-      }
-      var sub = mk('em', item.soldOut === true ? 'out' : null, subText);
-      meta.appendChild(sub);
-      topRow.appendChild(meta);
-      if (manageMode) b.appendChild(topRow);
+      meta.appendChild(mk('em', item.soldOut === true ? 'out' : null, subText));
+      b.appendChild(meta);
 
       var price = won(item.price);
-      if (manageMode) {
-        var optGroups = optionGroups(item);
-        if (optGroups.length) {
-          var optRow = mk('div', 'pitem-opts');
-          optGroups.forEach(function(g){
-            var grpKey = g[0] === '사이즈' ? 'sizes' : 'colors';
-            g[1].slice(0, 14).forEach(function(opt){
-              var isOptOut = opt.soldOut === true;
-              var ob = mk('button', 'optbtn' + (isOptOut ? ' out' : ''), cleanOpt(opt.name) + (isOptOut ? ' (품절)' : ''));
-              ob.type = 'button';
-              ob.addEventListener('click', function(ev){
-                ev.stopPropagation();
-                try {
-                  var raw = localStorage.getItem('item_' + item.id);
-                  var obj = raw ? JSON.parse(raw) : {};
-                  if (!obj.options || typeof obj.options !== 'object') obj.options = {};
-                  var arr = Array.isArray(obj.options[grpKey]) ? obj.options[grpKey] : (Array.isArray(obj.options) ? obj.options : []);
-                  if (!Array.isArray(obj.options)) {
-                    obj.options[grpKey] = arr.map(function(x){
-                      if (typeof x === 'string') return { name: x, soldOut: false };
-                      return x;
-                    });
-                    arr = obj.options[grpKey];
-                  }
-                  for (var oi = 0; oi < arr.length; oi++) {
-                    var oname = typeof arr[oi] === 'string' ? arr[oi] : (arr[oi] && arr[oi].name);
-                    if (oname && cleanOpt(oname) === cleanOpt(opt.name)) {
-                      if (typeof arr[oi] === 'string') arr[oi] = { name: arr[oi], soldOut: !isOptOut };
-                      else arr[oi].soldOut = !isOptOut;
-                      break;
-                    }
-                  }
-                  obj.manual = true;
-                  obj.checkedAt = new Date().toISOString();
-                  localStorage.setItem('item_' + item.id, JSON.stringify(obj));
-                } catch (err) {}
-                confirmId = '';
-                renderList(readItems());
-              });
-              optRow.appendChild(ob);
-            });
-          });
-          b.appendChild(optRow);
-        }
-        var actRow = mk('div', 'pitem-act');
-        actRow.appendChild(mk('div', 'pright', price ? price + '원' : ''));
-        var btns = mk('div', 'pitem-btns');
-        var soldBtn = mk('button', 'soldbtn' + (item.soldOut === true ? ' isout' : ''), item.soldOut === true ? '판매중' : '품절');
-        soldBtn.type = 'button';
-        soldBtn.addEventListener('click', function(ev){
-          ev.stopPropagation();
+      b.appendChild(mk('div', 'pright', price ? price + '원' : ''));
+      b.appendChild(mk('span', 'arrow', '›'));
+      b.addEventListener('touchstart', function(){ b.classList.add('pressing'); }, { passive: true });
+      b.addEventListener('touchcancel', function(){ b.classList.remove('pressing'); }, { passive: true });
+      b.addEventListener('touchmove', function(){ b.classList.remove('pressing'); }, { passive: true });
+      b.addEventListener('click', function(){
+        b.classList.add('pressing');
+        setTimeout(function(){
+          b.classList.remove('pressing');
+          renderItem(item, items);
+          try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (err) {}
           try {
-            var raw = localStorage.getItem('item_' + item.id);
-            var obj = raw ? JSON.parse(raw) : {};
-            obj.soldOut = !(item.soldOut === true);
-            obj.manual = true;
-            obj.checkedAt = new Date().toISOString();
-            localStorage.setItem('item_' + item.id, JSON.stringify(obj));
+            var u = new URL(location.href);
+            u.searchParams.set('p', item.id);
+            history.replaceState(null, '', u.toString());
           } catch (err) {}
-          confirmId = '';
-          renderList(readItems());
-        });
-        btns.appendChild(soldBtn);
-
-        var isConf = confirmId === item.id;
-        var del = mk('button', 'delbtn' + (isConf ? ' confirm' : ''), isConf ? '삭제 확인' : '삭제');
-        del.type = 'button';
-        del.addEventListener('click', function(ev){
-          ev.stopPropagation();
-          if (confirmId !== item.id) {
-            confirmId = item.id;
-            renderList(readItems());
-            return;
-          }
-          try { localStorage.removeItem('item_' + item.id); } catch (err) {}
-          confirmId = '';
-          renderList(readItems());
-        });
-        btns.appendChild(del);
-        actRow.appendChild(btns);
-        b.appendChild(actRow);
-      } else {
-        b.appendChild(mk('div', 'pright', price ? price + '원' : ''));
-        b.appendChild(mk('span', 'arrow', '›'));
-        b.addEventListener('touchstart', function(){ b.classList.add('pressing'); }, { passive: true });
-        b.addEventListener('touchcancel', function(){ b.classList.remove('pressing'); }, { passive: true });
-        b.addEventListener('touchmove', function(){ b.classList.remove('pressing'); }, { passive: true });
-        b.addEventListener('click', function(){
-          b.classList.add('pressing');
-          setTimeout(function(){
-            b.classList.remove('pressing');
-            renderItem(item, items);
-            try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (err) {}
-            try {
-              var u = new URL(location.href);
-              u.searchParams.set('p', item.id);
-              history.replaceState(null, '', u.toString());
-            } catch (err) {}
-          }, 85);
-        });
-      }
+        }, 85);
+      });
       list.appendChild(b);
     });
     view.appendChild(list);
@@ -904,9 +776,6 @@ button.chip.pick.soldout{opacity:.48; text-decoration:line-through; cursor:not-a
       renderList(items);
     });
   }
-
-  /* 내 값이 앱에서 바뀌면 다시 그려요 (열려 있는 화면) */
-  window.addEventListener('storage', function(e){ if (e && String(e.key || '').indexOf('item_') === 0) start(); });
 
   start();
 })();
