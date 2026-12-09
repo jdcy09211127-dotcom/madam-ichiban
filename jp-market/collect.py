@@ -382,44 +382,170 @@ def collect_amazon(brands, per_brand=6, verbose=False):
 
 
 # ---------------------------------------------------------------- 네이버 최저가
+# 일본어 상품명만으로는 같은 상품을 못 찾는 일이 많다. 상품명의 핵심 단어(5番 白玉グルタチオン 등)를
+# 한국어로 옮겨 검색어를 만들고, 좁은 검색어부터 차례로 시도한다.
+JP_KR_TOKENS = [
+    ("白玉", "백옥"), ("グルタチオン", "글루타치온"), ("グルタチン", "글루타치온"),
+    ("ヒアルロン酸", "히알루론산"), ("レチノール", "레티놀"), ("ナイアシンアミド", "나이아신아마이드"),
+    ("セラミド", "세라마이드"), ("シカ", "시카"), ("ツボクサ", "병풀"), ("ビタミン", "비타민"),
+    ("コラーゲン", "콜라겐"), ("ペプチド", "펩타이드"), ("アゼライン", "아젤라인"),
+    ("トーニング", "토닝"), ("ブースター", "부스터"), ("エッセンス", "에센스"),
+    ("アンプル", "앰플"), ("セラム", "세럼"), ("美容液", "세럼"), ("化粧水", "토너"),
+    ("トナー", "토너"), ("ローション", "로션"), ("乳液", "에멀전"), ("クリーム", "크림"),
+    ("シートマスク", "마스크팩"), ("マスク", "마스크"), ("パック", "팩"), ("シート", "시트"),
+    ("リップ", "립"), ("ティント", "틴트"), ("バーム", "밤"), ("スリーピング", "슬리핑"),
+    ("クッション", "쿠션"), ("ファンデ", "파운데이션"), ("パレット", "팔레트"),
+    ("シャドウ", "섀도우"), ("チーク", "치크"), ("マスカラ", "마스카라"), ("ライナー", "라이너"),
+    ("アイブロウ", "아이브로우"), ("クレンジング", "클렌징"), ("洗顔", "클렌저"),
+    ("日焼け止め", "선크림"), ("サンクリーム", "선크림"), ("ミスト", "미스트"),
+    ("シャンプー", "샴푸"), ("トリートメント", "트리트먼트"), ("オイル", "오일"),
+    ("ジェル", "젤"), ("パウダー", "파우더"), ("コンシーラー", "컨실러"),
+    ("ハイライター", "하이라이터"), ("ピーリング", "필링"), ("バブル", "버블"),
+    ("スポット", "스팟"), ("ミルク", "밀크"), ("ウォーター", "워터"),
+    ("リペア", "리페어"), ("ホワイトニング", "화이트닝"), ("ホワイト닝", "화이트닝"),
+    ("ブライトニング", "브라이트닝"), ("ブライト닝", "브라이트닝"), ("メラニン", "멜라닌"),
+    ("トーンアップ", "톤업"), ("カバー", "커버"), ("グロウ", "글로우"), ("デューイ", "듀이"),
+    ("モイスチャー", "모이스처"), ("ハイドレーティング", "하이드레이팅"), ("ヒドロ", "히드로"),
+    ("ノーセバム", "노세범"), ("ピュア", "퓨어"), ("ディープ", "딥"), ("デイリー", "데일리"),
+    ("セット", "세트"), ("ミニ", "미니"), ("リフィル", "리필"), ("エイジング", "에이징"),
+    ("ダブル", "더블"), ("トリプル", "트리플"), ("スムース", "스무스"), ("リップケア", "립케어"),
+]
+JP_STOP_LATIN = {"the", "and", "for", "with", "spf", "pa", "ml", "new", "set", "plus"}
+BRAND_ALIASES = {
+    "롬앤": ("롬앤", "rom&nd", "romand", "rom&", "ロムアンド"),
+    "코스알엑스": ("코스알엑스", "cosrx"),
+    "3CE": ("3ce", "쓰리씨이", "스리씨이"),
+    "스킨1004": ("스킨1004", "skin1004"),
+}
 
-def naver_price(query, brand_kr):
+
+def kr_queries(item) -> list[str]:
+    """상품 하나에 시도할 네이버 검색어(좁은 것 → 넓은 것)."""
+    brand = (item.get("brand_kr") or "").strip()
+    name = item.get("name") or ""
+    cat = (item.get("type_kr") or "").strip()
+    low = name.lower()
+
+    toks: list[tuple[int, str]] = []
+    for m in re.finditer(r"(\d+)\s*番", name):
+        toks.append((m.start(), f"{m.group(1)}번"))
+    for jp, kr in JP_KR_TOKENS:
+        pos = low.find(jp.lower())
+        if pos >= 0:
+            toks.append((pos, kr))
+    ordered: list[str] = []
+    for _pos, kr in sorted(toks, key=lambda x: x[0]):
+        if kr not in ordered:
+            ordered.append(kr)
+    toks = ordered
+    latin: list[str] = []
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9&.'’+-]{2,}", name):
+        if w.lower() in JP_STOP_LATIN or w.lower() in brand.lower():
+            continue
+        if w.lower() not in [x.lower() for x in latin]:
+            latin.append(w)
+
+    out = []
+    if brand and toks:
+        out.append(" ".join([brand] + toks[:3] + ([cat] if cat and cat not in toks[:3] else [])))
+    if brand and latin and cat:
+        out.append(" ".join([brand] + latin[:2] + [cat]))
+    if brand and latin:
+        out.append(" ".join([brand] + latin[:2]))
+    if brand and cat:
+        out.append(f"{brand} {cat}")
+    if brand and toks:
+        out.append(" ".join([brand] + toks[:1]))
+    if brand:
+        out.append(brand)
+    seen, qs = set(), []
+    for q in out:
+        q = re.sub(r"\s+", " ", q).strip()
+        if q and q not in seen:
+            seen.add(q)
+            qs.append(q)
+    return qs
+
+
+def _norm_name(s: str) -> str:
+    return re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", s or "")).lower()
+
+
+def pick_kr(item, cands):
+    """네이버 후보 중 이 상품과 가장 잘 맞는 것의 (이름, 가격, 묶음여부)."""
+    if not cands:
+        return None
+    brand = _norm_name(item.get("brand_kr"))
+    qs = kr_queries(item)
+    key = []
+    if qs:
+        key = [_norm_name(w) for w in qs[0].split() if w != item.get("brand_kr")]
+    aliases = BRAND_ALIASES.get(item.get("brand_kr") or "", ())
+
+    def brand_in(n):
+        if brand and brand in n:
+            return True
+        return any(_norm_name(a) in n for a in aliases)
+
+    scored = []
+    for name, price in cands:
+        n = _norm_name(name)
+        if not price:
+            continue
+        scored.append((brand_in(n), sum(1 for k in key if k and k in n), price, name))
+    if not scored:
+        return None
+    if any(s[0] for s in scored):
+        scored = [s for s in scored if s[0]]
+    best_hit = max(s[1] for s in scored)
+    pick = [s for s in scored if s[1] == best_hit]
+    single = [s for s in pick if not BUNDLE_RE.search(s[3])]
+    pool = [s for s in (single or pick) if s[2] >= 1000] or single or pick
+    _, _, price, name = min(pool, key=lambda s: s[2])
+    return name, int(price), bool(BUNDLE_RE.search(name))
+
+
+def naver_search(query, limit=12):
+    """네이버 모바일 쇼핑 검색 결과의 (상품명, 가격) 목록."""
     r = http_get("https://m.search.naver.com/search.naver", KR_H,
                  params={"where": "m_shop", "query": query}, tries=2, timeout=20)
     if r is None:
-        return None
+        return []
     text = r.text
     names = []
     for tag in re.findall(r"<img[^>]+pstatic\.net[^>]*>", text):
         m = re.search(r'alt="([^"]*)"', tag)
         if m:
-            names.append(clean(m.group(1)))
+            nm = clean(m.group(1))
+            if nm and nm not in names:
+                names.append(nm)
     pairs = []
     cursor = 0
     for name in names:
-        idx = text.find(html.escape(name[:10], quote=False), cursor)
-        if idx < 0:
-            idx = text.find(html.escape(name[:10], quote=True), cursor)
+        idx = -1
+        for ln in (10, 8, 6):
+            idx = text.find(html.escape(name[:ln], quote=False), cursor)
+            if idx < 0:
+                idx = text.find(html.escape(name[:ln], quote=True), cursor)
+            if idx >= 0:
+                break
         window = text[idx: idx + 3500] if idx >= 0 else ""
         pr = [int(x.replace(",", "")) for x in
               re.findall(r'>([\d,]{3,9})</span><span class="[^"]{4,}">원<', window)]
         if pr:
             pairs.append((name, min(pr[:2])))
-            cursor = idx + 1
-    if not pairs:
-        return None
-    wanted = [p for p in pairs if brand_kr.lower() in p[0].lower()]
-    if not wanted:
-        return None
-    single = [p for p in wanted if not BUNDLE_RE.search(p[0])]
-    cheap = [p for p in single if p[1] >= 1500]
-    pool = cheap or single
-    if pool:
-        name, price = min(pool, key=lambda p: p[1])
-        return name, price, False
-    # 단품이 없으면 묶음 상품 가격을 쓰되, 묶음이라고 표시한다
-    name, price = min(wanted, key=lambda p: p[1])
-    return name, price, True
+            cursor = max(cursor, idx + 1)
+    return pairs[:limit]
+
+
+def naver_price(item, max_queries=3):
+    """상품의 한국 최저가를 찾는다 → (이름, 가격, 묶음여부, 검색어)."""
+    for q in kr_queries(item)[:max_queries]:
+        got = pick_kr(item, naver_search(q))
+        if got:
+            return got[0], got[1], got[2], q
+        time.sleep(0.4)
+    return None
 
 
 def fx_jpy_krw():
@@ -450,7 +576,8 @@ def main() -> int:
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--no-amazon", action="store_true")
     ap.add_argument("--no-cosme", action="store_true")
-    ap.add_argument("--max-naver", type=int, default=60)
+    ap.add_argument("--max-naver", type=int, default=0,
+                    help="한 번에 조회할 상품 수 상한 (0=전부 조회, 기본값)")
     ap.add_argument("--gap", type=float, default=2.2, help="@cosme 요청 간격(초)")
     args = ap.parse_args()
 
@@ -505,28 +632,33 @@ def main() -> int:
         it["seen"] = started
         it["first"] = prev_items.get(it["id"], {}).get("first", started)
 
-    # 4) 네이버 최저가
+    # 4) 네이버 최저가 — 이번 목록의 **모든 상품**을 조회한다(캐시·개수 제한으로 건너뛰지 않는다).
     naver_ok = tried = 0
+    limit = args.max_naver if (args.max_naver or 0) > 0 else len(items)
     for it in items:
         old = prev_items.get(it["id"], {})
-        if tried >= args.max_naver:
+        if tried >= limit:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
             it["kr_bundle"] = old.get("kr_bundle")
+            it["kr_query"] = old.get("kr_query")
+            it["kr_at"] = old.get("kr_at")
             continue
-        query = f"{it['brand_kr']} {it['type_kr']}".strip()
-        res = naver_price(query, it["brand_kr"])
+        res = naver_price(it)
         tried += 1
-        if res and res[1]:
+        if res:
             naver_ok += 1
-            kr_name, kr_price, kr_bundle = res
+            kr_name, kr_price, kr_bundle, kr_query = res
             it["kr_price"], it["kr_name"] = int(kr_price), kr_name
             it["kr_bundle"] = kr_bundle
+            it["kr_query"] = kr_query
+            it["kr_at"] = started
         else:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
             it["kr_bundle"] = old.get("kr_bundle")
-        it["kr_query"] = query
+            it["kr_query"] = old.get("kr_query") or (kr_queries(it)[0] if kr_queries(it) else "")
+            it["kr_at"] = old.get("kr_at")
         time.sleep(0.45)
     sources.append({"id": "naver", "label": "네이버 쇼핑 최저가", "ok": naver_ok > 0,
                     "matched": naver_ok, "tried": tried, "note": ""})
