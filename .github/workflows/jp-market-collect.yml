@@ -1,0 +1,39 @@
+name: jp-market-collect
+
+on:
+  schedule:
+    - cron: "0 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: jp-market-collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 저장소 받기
+        uses: actions/checkout@v4
+      - name: 파이썬 준비
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 필요한 패키지
+        run: python3 -m pip install --quiet requests
+      - name: 수집 (@cosme · Amazon.co.jp · 네이버 최저가 · 엔화 환율)
+        run: python3 -u jp-market/collect.py --verbose
+      - name: 값이 바뀐 경우에만 커밋·푸시
+        run: |
+          if git diff --quiet -- jp-market/data/latest.json; then
+            exit 0
+          fi
+          git config user.name "jp-market-bot"
+          git config user.email "jp-market-bot@users.noreply.github.com"
+          git add jp-market/data/latest.json
+          git commit -m "역직구 시장조사 자동 수집 $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M')"
+          git push origin HEAD:main || (git pull --rebase origin main && git push origin HEAD:main)
