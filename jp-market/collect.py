@@ -119,8 +119,6 @@ BRAND_KEYS = {
     "トコボ": "토코보", "tocobo": "토코보",
     "バイオダンス": "바이오던스", "biodance": "바이오던스",
     "ウェイクメイク": "웨이크메이크", "wakemake": "웨이크메이크",
-    "fwee": "퓨", "フィー": "퓨",
-    "vt": "VT", "ブイティー": "VT",
     "ソルファス": "설화수", "sulwhasoo": "설화수",
 }
 
@@ -138,6 +136,8 @@ TYPE_KR = [
     ("シャンプー", "샴푸"), ("トリートメント", "트리트먼트"), ("ヘア", "헤어"),
     ("ボディ", "바디"), ("ミスト", "미스트"), ("サプリ", "영양제"),
     ("パウダー", "파우더"), ("下地", "메이크업베이스"), ("ネイル", "네일"),
+    ("パレット", "팔레트"), ("コンシーラー", "컨실러"), ("ハイライター", "하이라이터"),
+    ("リキッド", "리퀴드"), ("ジェル", "젤"), ("オイル", "오일"),
 ]
 
 DEFAULT_WEIGHT = {
@@ -175,7 +175,8 @@ def http_get(url, headers, params=None, tries=2, timeout=25, session=None):
 
 
 def clean(text: str) -> str:
-    text = re.sub(r"<[^>]+>", "", text or "")
+    text = html.unescape(text or "")
+    text = re.sub(r"<[^>]+>", "", text)
     text = html.unescape(text).replace("\u00a0", " ")
     return re.sub(r"\s+", " ", text).strip()
 
@@ -213,6 +214,9 @@ def guess_cat(name: str, fallback="기타") -> str:
         ("마스카라", ("マスカラ",)), ("아이라이너", ("ライナー",)),
         ("헤어", ("シャンプー", "トリートメント", "ヘア")),
         ("바디케어", ("ボディ",)), ("이너뷰티", ("サプリ",)),
+        ("팔레트", ("パレット",)), ("아이브로우", ("アイブロウ",)),
+        ("파우더", ("パウダー",)), ("프라이머", ("下地", "ベース")),
+        ("클렌징", ("クレンジング", "オイル")),
     ]
     for cat, keys in order:
         if any(k in low for k in keys):
@@ -222,15 +226,15 @@ def guess_cat(name: str, fallback="기타") -> str:
 
 def estimate_weight(name: str, price_text: str, cat: str) -> int:
     text = f"{name} {price_text}"
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(ml|mL|ML)", text)
-    if m:
-        return max(15, int(float(m.group(1))))
-    m = re.search(r"(\d+(?:\.\d+)?)\s*g\b", text)
-    if m:
-        return max(10, int(float(m.group(1))))
-    m = re.search(r"(\d+)\s*(枚|枚入|個入)", text)
-    if m:
-        return max(20, int(m.group(1)) * 25)
+    ml = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*(?:ml|mL|ML)", text)]
+    if ml:
+        return max(15, int(max(ml)))
+    gram = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*g\b", text)]
+    if gram:
+        return max(10, int(max(gram)))
+    sheets = [int(x) for x in re.findall(r"(\d+)\s*(?:枚|枚入|個入)", text)]
+    if sheets:
+        return max(20, max(sheets) * 25)
     return DEFAULT_WEIGHT.get(cat, 100)
 
 
