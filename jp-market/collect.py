@@ -318,6 +318,13 @@ def parse_amazon(page_text, brand_kr, query_label):
             continue
         title = alt
         cat = guess_cat(title)
+        low = title.lower()
+        beauty_word = any(k in low for k in ("コスメ", "美容", "スキンケア", "メイク",
+                                             "化粧", "クレンジング", "韓国コスメ", "뷰티"))
+        if cat == "기타" and not beauty_word:
+            continue          # 브랜드 이름만 걸린 다른 물건(벨트·자동차 부품 등)은 버린다
+        if any(k in low for k in ("ベルト", "ステアリング", "車 ", "タイヤ", "部品")):
+            continue
         price = prices[ip][1]
         out.append({
             "id": f"amzn-{asin}",
