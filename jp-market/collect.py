@@ -556,6 +556,47 @@ def pick_kr(item, cands):
     return name, int(price), bool(BUNDLE_RE.search(name)), url
 
 
+# 카드 안에서 그대로 쓸 수 있는 판매처 링크(직접 상품 페이지).
+KR_SHOP_LINK_RE = re.compile(
+    r'href="(https://(?:search\.shopping\.naver\.com|smartstore\.naver\.com|'
+    r'm\.smartstore\.naver\.com|brand\.naver\.com|www\.coupang\.com|'
+    r'm\.coupang\.com|www\.oliveyoung\.co\.kr)[^"]*)"')
+KR_NV_MID_RE = re.compile(r'nv_mid=(\d+)')
+
+
+def _kr_card_bounds(text, pos):
+    """pos(상품 이미지·이름 위치)가 속한 상품 카드 블록의 (시작, 끝). 못 찾으면 None.
+
+    네이버 모바일 쇼핑 결과는 상품 하나가 <li> 하나이고 그 안에 <li>가 다시 열리지
+    않는다. 목록 전체를 감싼 <li>는 안에 <li>를 품으므로 카드 경계로 쓰지 않는다.
+    """
+    start = text.rfind("<li", 0, pos + 1)
+    if start < 0:
+        return None
+    end = text.find("</li>", pos)
+    if end < 0:
+        return None
+    if text.find("<li", start + 3, end) >= 0:
+        return None
+    return start, end
+
+
+def _kr_card_url(card):
+    """카드 블록에서 이 상품의 구매/상품 링크를 고른다.
+
+    링크 앵커(href)는 카드 이미지보다 **앞쪽**에 있으므로 카드 안 어디에 있든 찾는다.
+    직접 판매처(스마트스토어·브랜드스토어·쿠팡·올리브영) 링크가 있으면 그대로 쓰고,
+    없으면 카드의 상품 번호(nv_mid)로 네이버 가격비교(카탈로그) 주소를 만든다.
+    """
+    m = KR_SHOP_LINK_RE.search(card)
+    if m:
+        return html.unescape(m.group(1))
+    m = KR_NV_MID_RE.search(card)
+    if m:
+        return "https://search.shopping.naver.com/catalog/" + m.group(1)
+    return ""
+
+
 def naver_search(query, limit=12):
     """네이버 모바일 쇼핑 검색 결과의 (상품명, 가격, 상품 링크) 목록."""
     r = http_get("https://m.search.naver.com/search.naver", KR_H,
@@ -570,9 +611,6 @@ def naver_search(query, limit=12):
             nm = clean(m.group(1))
             if nm and nm not in names:
                 names.append(nm)
-    link_re = re.compile(r'href="(https://(?:search\.shopping\.naver\.com|smartstore\.naver\.com|'
-                         r'm\.smartstore\.naver\.com|brand\.naver\.com|www\.coupang\.com|'
-                         r'm\.coupang\.com|www\.oliveyoung\.co\.kr)[^"]*)"')
     pairs = []
     cursor = 0
     for name in names:
@@ -587,9 +625,11 @@ def naver_search(query, limit=12):
         pr = [int(x.replace(",", "")) for x in
               re.findall(r'>([\d,]{3,9})</span><span class="[^"]{4,}">원<', window)]
         if pr:
-            mp = link_re.search(window)
+            # 링크는 카드 이미지보다 앞쪽에 있어 뒤쪽만 보면 놓친다 — 카드 블록 전체를 본다.
+            bounds = _kr_card_bounds(text, idx)
+            card = text[bounds[0]:bounds[1]] if bounds else text[max(0, idx - 2000): idx + 3500]
             pairs.append({"name": name, "price": min(pr[:2]),
-                          "url": html.unescape(mp.group(1)) if mp else ""})
+                          "url": _kr_card_url(card)})
             cursor = max(cursor, idx + 1)
     return pairs[:limit]
 
