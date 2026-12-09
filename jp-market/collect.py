@@ -406,8 +406,13 @@ def naver_price(query, brand_kr):
         return None
     single = [p for p in wanted if not BUNDLE_RE.search(p[0])]
     cheap = [p for p in single if p[1] >= 1500]
-    pool = cheap or single or wanted
-    return min(pool, key=lambda p: p[1])
+    pool = cheap or single
+    if pool:
+        name, price = min(pool, key=lambda p: p[1])
+        return name, price, False
+    # 단품이 없으면 묶음 상품 가격을 쓰되, 묶음이라고 표시한다
+    name, price = min(wanted, key=lambda p: p[1])
+    return name, price, True
 
 
 def fx_jpy_krw():
@@ -500,17 +505,20 @@ def main() -> int:
         if tried >= args.max_naver:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
+            it["kr_bundle"] = old.get("kr_bundle")
             continue
         query = f"{it['brand_kr']} {it['type_kr']}".strip()
         res = naver_price(query, it["brand_kr"])
         tried += 1
         if res and res[1]:
             naver_ok += 1
-            kr_name, kr_price = res
+            kr_name, kr_price, kr_bundle = res
             it["kr_price"], it["kr_name"] = int(kr_price), kr_name
+            it["kr_bundle"] = kr_bundle
         else:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
+            it["kr_bundle"] = old.get("kr_bundle")
         it["kr_query"] = query
         time.sleep(0.45)
     sources.append({"id": "naver", "label": "네이버 쇼핑 최저가", "ok": naver_ok > 0,
