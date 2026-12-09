@@ -380,7 +380,7 @@ def naver_price(query, brand_kr):
     r = http_get("https://m.search.naver.com/search.naver", KR_H,
                  params={"where": "m_shop", "query": query}, tries=2, timeout=20)
     if r is None:
-        return None, None
+        return None
     text = r.text
     names = []
     for tag in re.findall(r"<img[^>]+pstatic\.net[^>]*>", text):
@@ -400,10 +400,13 @@ def naver_price(query, brand_kr):
             pairs.append((name, min(pr[:2])))
             cursor = idx + 1
     if not pairs:
-        return None, None
+        return None
     wanted = [p for p in pairs if brand_kr.lower() in p[0].lower()]
+    if not wanted:
+        return None
     single = [p for p in wanted if not BUNDLE_RE.search(p[0])]
-    pool = single or wanted or pairs
+    cheap = [p for p in single if p[1] >= 1500]
+    pool = cheap or single or wanted
     return min(pool, key=lambda p: p[1])
 
 
@@ -501,9 +504,10 @@ def main() -> int:
         query = f"{it['brand_kr']} {it['type_kr']}".strip()
         res = naver_price(query, it["brand_kr"])
         tried += 1
-        if res:
+        if res and res[1]:
             naver_ok += 1
-            it["kr_price"], it["kr_name"] = res
+            kr_name, kr_price = res
+            it["kr_price"], it["kr_name"] = int(kr_price), kr_name
         else:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
@@ -525,6 +529,12 @@ def main() -> int:
         if first >= cutoff:
             old["stale"] = True
             dedup[iid] = old
+
+    for it in dedup.values():
+        if it.get("kr_price") is not None and not isinstance(it.get("kr_price"), int):
+            it["kr_price"] = None
+        if it.get("kr_name") is not None and isinstance(it.get("kr_name"), int):
+            it["kr_name"] = None
 
     def sort_key(x):
         if x.get("src") == "cosme":
