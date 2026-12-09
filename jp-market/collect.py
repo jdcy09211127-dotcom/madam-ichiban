@@ -195,11 +195,14 @@ def brand_kr_of(text: str):
 
 
 def type_keyword(name: str) -> str:
+    """상품명에서 가장 앞에 나오는 유형 단어를 고른다(립 슬리핑 마스크가 '크림'으로 잡히지 않게)."""
     low = (name or "").lower()
+    best = None
     for jp, kr in TYPE_KR:
-        if jp.lower() in low:
-            return kr
-    return ""
+        pos = low.find(jp.lower())
+        if pos >= 0 and (best is None or pos < best[0]):
+            best = (pos, kr)
+    return best[1] if best else ""
 
 
 def guess_cat(name: str, fallback="기타") -> str:
@@ -218,10 +221,13 @@ def guess_cat(name: str, fallback="기타") -> str:
         ("파우더", ("パウダー",)), ("프라이머", ("下地", "ベース")),
         ("클렌징", ("クレンジング", "オイル")),
     ]
+    best = None
     for cat, keys in order:
-        if any(k in low for k in keys):
-            return cat
-    return fallback
+        for k in keys:
+            pos = low.find(k)
+            if pos >= 0 and (best is None or pos < best[0]):
+                best = (pos, cat)
+    return best[1] if best else fallback
 
 
 def estimate_weight(name: str, price_text: str, cat: str) -> int:
@@ -471,15 +477,54 @@ def _norm_name(s: str) -> str:
     return re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", s or "")).lower()
 
 
+WANT_WORDS = {
+    "마스크팩": ("마스크", "시트팩", "필름팩", "팩"),
+    "세럼·앰플": ("세럼", "앰플", "에센스"),
+    "토너·스킨": ("토너", "스킨"),
+    "크림": ("크림",),
+    "로션·에멀전": ("로션", "에멀전"),
+    "선케어": ("선크림", "선스틱", "선케어", "썬크림", "자외선"),
+    "클렌저": ("클렌저", "클렌징폼", "세안", "폼클렌"),
+    "클렌징": ("클렌징", "클렌저", "리무버"),
+    "쿠션": ("쿠션",),
+    "파운데이션": ("파운데이션", "파데"),
+    "립": ("립", "틴트", "립스틱", "립밤", "밤"),
+    "립·글로스": ("립", "틴트", "글로스", "밤"),
+    "아이섀도": ("섀도", "섀도우", "아이팔레트", "팔레트"),
+    "치크": ("치크", "블러셔"),
+    "마스카라": ("마스카라",),
+    "아이라이너": ("라이너",),
+    "아이브로우": ("아이브로우", "브로우"),
+    "헤어": ("샴푸", "트리트먼트", "헤어"),
+    "바디케어": ("바디", "로션"),
+    "이너뷰티": ("영양제", "세럼", "앰플", "콜라겐"),
+    "메이크업 소품": ("브러시", "퍼프", "스펀지"),
+}
+TYPE_WORDS = ("마스크", "시트팩", "세럼", "앰플", "에센스", "토너", "스킨", "로션", "에멀전",
+              "크림", "선크림", "선스틱", "클렌징", "클렌저", "쿠션", "파운데이션", "립", "틴트",
+              "글로스", "섀도", "치크", "마스카라", "라이너", "브로우", "샴푸", "트리트먼트",
+              "바디", "영양제", "패드", "미스트", "오일")
+
+
+def want_words(item):
+    cat = item.get("cat") or ""
+    words = list(WANT_WORDS.get(cat, ())) if cat not in ("", "기타") else []
+    if not words:
+        words = list(WANT_WORDS.get(item.get("type_kr") or "", ()))
+    if not words:
+        nm = _norm_name(item.get("name"))
+        words = [w for w in TYPE_WORDS if w in nm]
+    return words
+
+
 def pick_kr(item, cands):
-    """네이버 후보 중 이 상품과 가장 잘 맞는 것의 (이름, 가격, 묶음여부)."""
+    """네이버 후보 중 이 상품과 가장 잘 맞는 것의 (이름, 가격, 묶음여부, 링크)."""
     if not cands:
         return None
     brand = _norm_name(item.get("brand_kr"))
     qs = kr_queries(item)
-    key = []
-    if qs:
-        key = [_norm_name(w) for w in qs[0].split() if w != item.get("brand_kr")]
+    key = [_norm_name(w) for w in qs[0].split() if w != item.get("brand_kr")] if qs else []
+    want = want_words(item)
     aliases = BRAND_ALIASES.get(item.get("brand_kr") or "", ())
 
     def brand_in(n):
@@ -487,26 +532,32 @@ def pick_kr(item, cands):
             return True
         return any(_norm_name(a) in n for a in aliases)
 
+    def type_ok(n):
+        return (not want) or any(w in n for w in want)
+
     scored = []
-    for name, price in cands:
+    for c in cands:
+        name = c.get("name") if isinstance(c, dict) else c
+        price = c.get("price") if isinstance(c, dict) else 0
+        url = (c.get("url") or "") if isinstance(c, dict) else ""
         n = _norm_name(name)
-        if not price:
+        if not price or not type_ok(n):
             continue
-        scored.append((brand_in(n), sum(1 for k in key if k and k in n), price, name))
+        scored.append((brand_in(n), sum(1 for k in key if k and k in n), price, name, url))
     if not scored:
         return None
     if any(s[0] for s in scored):
         scored = [s for s in scored if s[0]]
     best_hit = max(s[1] for s in scored)
     pick = [s for s in scored if s[1] == best_hit]
-    single = [s for s in pick if not BUNDLE_RE.search(s[3])]
+    single = [s for s in pick if not BUNDLE_RE.search(s[3] or "")]
     pool = [s for s in (single or pick) if s[2] >= 1000] or single or pick
-    _, _, price, name = min(pool, key=lambda s: s[2])
-    return name, int(price), bool(BUNDLE_RE.search(name))
+    _, _, price, name, url = min(pool, key=lambda s: s[2])
+    return name, int(price), bool(BUNDLE_RE.search(name)), url
 
 
 def naver_search(query, limit=12):
-    """네이버 모바일 쇼핑 검색 결과의 (상품명, 가격) 목록."""
+    """네이버 모바일 쇼핑 검색 결과의 (상품명, 가격, 상품 링크) 목록."""
     r = http_get("https://m.search.naver.com/search.naver", KR_H,
                  params={"where": "m_shop", "query": query}, tries=2, timeout=20)
     if r is None:
@@ -519,6 +570,9 @@ def naver_search(query, limit=12):
             nm = clean(m.group(1))
             if nm and nm not in names:
                 names.append(nm)
+    link_re = re.compile(r'href="(https://(?:search\.shopping\.naver\.com|smartstore\.naver\.com|'
+                         r'm\.smartstore\.naver\.com|brand\.naver\.com|www\.coupang\.com|'
+                         r'm\.coupang\.com|www\.oliveyoung\.co\.kr)[^"]*)"')
     pairs = []
     cursor = 0
     for name in names:
@@ -533,7 +587,9 @@ def naver_search(query, limit=12):
         pr = [int(x.replace(",", "")) for x in
               re.findall(r'>([\d,]{3,9})</span><span class="[^"]{4,}">원<', window)]
         if pr:
-            pairs.append((name, min(pr[:2])))
+            mp = link_re.search(window)
+            pairs.append({"name": name, "price": min(pr[:2]),
+                          "url": html.unescape(mp.group(1)) if mp else ""})
             cursor = max(cursor, idx + 1)
     return pairs[:limit]
 
@@ -543,9 +599,31 @@ def naver_price(item, max_queries=3):
     for q in kr_queries(item)[:max_queries]:
         got = pick_kr(item, naver_search(q))
         if got:
-            return got[0], got[1], got[2], q
+            return got[0], got[1], got[2], q, got[3]
         time.sleep(0.4)
     return None
+
+
+SOLDOUT_MARKS = ("在庫切れ", "現在在庫切れです", "お取り扱いできません", "取り扱いができません",
+                 "一時的に在庫切れ", "販売を終了しました")
+
+
+def amazon_soldout(url):
+    """Amazon 상품 페이지에서 품절 여부를 본다. 알 수 없으면 None."""
+    if "/dp/" not in (url or ""):
+        return None
+    try:
+        r = requests.get(url, headers=JP_H, timeout=20)
+        if r.status_code != 200 or len(r.text) < 50000:
+            return None
+        t = r.text
+        if any(m in t for m in SOLDOUT_MARKS):
+            return True
+        if "カートに入れる" in t or "今すぐ買う" in t:
+            return False
+        return None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def fx_jpy_krw():
@@ -578,6 +656,8 @@ def main() -> int:
     ap.add_argument("--no-cosme", action="store_true")
     ap.add_argument("--max-naver", type=int, default=0,
                     help="한 번에 조회할 상품 수 상한 (0=전부 조회, 기본값)")
+    ap.add_argument("--no-stock", action="store_true", help="Amazon 품절 확인 건너뛰기")
+    ap.add_argument("--max-stock", type=int, default=40, help="품절 확인할 Amazon 상품 수")
     ap.add_argument("--gap", type=float, default=2.2, help="@cosme 요청 간격(초)")
     args = ap.parse_args()
 
@@ -641,6 +721,7 @@ def main() -> int:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
             it["kr_bundle"] = old.get("kr_bundle")
+            it["kr_url"] = old.get("kr_url")
             it["kr_query"] = old.get("kr_query")
             it["kr_at"] = old.get("kr_at")
             continue
@@ -648,15 +729,17 @@ def main() -> int:
         tried += 1
         if res:
             naver_ok += 1
-            kr_name, kr_price, kr_bundle, kr_query = res
+            kr_name, kr_price, kr_bundle, kr_query, kr_url = res
             it["kr_price"], it["kr_name"] = int(kr_price), kr_name
             it["kr_bundle"] = kr_bundle
             it["kr_query"] = kr_query
+            it["kr_url"] = kr_url
             it["kr_at"] = started
         else:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
             it["kr_bundle"] = old.get("kr_bundle")
+            it["kr_url"] = old.get("kr_url")
             it["kr_query"] = old.get("kr_query") or (kr_queries(it)[0] if kr_queries(it) else "")
             it["kr_at"] = old.get("kr_at")
         time.sleep(0.45)
@@ -683,16 +766,38 @@ def main() -> int:
         if it.get("kr_name") is not None and isinstance(it.get("kr_name"), int):
             it["kr_name"] = None
 
+    rate, fx_ts = fx_jpy_krw()
+    sources.append({"id": "fx", "label": "엔화 환율", "ok": bool(rate),
+                    "note": "open.er-api.com"})
+
+    # 일본 품절 표시 — Amazon 상품은 상품 페이지의 재고 안내로 확인한다(느리므로 개수 제한).
+    if not args.no_stock:
+        sold = 0
+        for it in dedup.values():
+            if it.get("src") != "amazon" or not it.get("url") or sold >= args.max_stock:
+                continue
+            flag = amazon_soldout(it["url"])
+            if flag is not None:
+                it["jp_soldout"] = flag
+                it["stock_checked"] = started
+                sold += 1
+                time.sleep(0.6)
+
+    # 일본 소매가(원 환산)보다 한국 최저가가 비싸면 역직구 의미가 없다 — 표시에서 뺀다(데이터는 남김)
+    if rate:
+        for it in dedup.values():
+            jp, kr = it.get("jp_price"), it.get("kr_price")
+            if jp and kr and rate and float(kr) > float(jp) * float(rate):
+                it["kr_excluded"] = True
+            else:
+                it.pop("kr_excluded", None)
+
     def sort_key(x):
         if x.get("src") == "cosme":
             return (0, x.get("rank") or 99)
         return (1, -(x.get("reviews") or 0))
 
     final_items = sorted(dedup.values(), key=sort_key)
-
-    rate, fx_ts = fx_jpy_krw()
-    sources.append({"id": "fx", "label": "엔화 환율", "ok": bool(rate),
-                    "note": "open.er-api.com"})
 
     data = {
         "schema": 1,
