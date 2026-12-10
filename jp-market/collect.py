@@ -716,10 +716,10 @@ GOOGLE_TRENDS = "https://trends.google.co.jp/trending/rss"
 YAHOO_WEB = "https://search.yahoo.co.jp/search"
 BUZZ_MARKET = ["韓国コスメ", "韓国コスメ バズり", "インスタ 韓国コスメ"]
 YAHOO_WEB_QUERIES = ["韓国コスメ 人気", "韓国コスメ ランキング"]
-BUZZ_GAP = 0.7          # 실시간 검색 요청 간격(초)
-BUZZ_MAX = 110          # 실행당 실시간 검색 호출 상한 (건당 약 1.2초 · 20분 제한 안에서)
-INSTA_BRANDS = 5        # 인스타그램 색인을 확인할 브랜드 수(야후 검색 1회씩 · 429 방지 위해 적게)
-WEB_GAP = 6.0           # search.yahoo.co.jp/search 요청 간격(초) — 짧으면 429가 떨어진다
+BUZZ_GAP = 0.35         # 실시간 검색 요청 간격(초)
+BUZZ_MAX = 110          # 실행당 실시간 검색 호출 상한 (건당 약 0.9초 · 20분 제한 안에서)
+INSTA_BRANDS = 4        # 인스타그램 색인을 확인할 브랜드 수(야후 검색 1회씩 · 429 방지 위해 적게)
+WEB_GAP = 4.5           # search.yahoo.co.jp/search 요청 간격(초) — 짧으면 429가 떨어진다
 # 카테고리 → 이름에 유형 낱말이 없을 때 쓰는 일본어 유형어
 CAT_JP = {"마스크팩": "マスク", "세럼·앰플": "美容液", "토너·스킨": "化粧水", "크림": "クリーム",
           "로션·에멀전": "乳液", "선케어": "日焼け止め", "클렌저": "洗顔", "클렌징": "クレンジング",
@@ -1893,12 +1893,14 @@ def main() -> int:
 
     def sort_key(x):
         # 현지 버즈가 세게 붙은 상품을 사이트 랭킹보다 앞에 둔다(20점 단위 묶음 — 랭킹도 함께 본다).
+        # 한국 최저가를 아직 못 찾은 상품은 뒤로 — 화면 목록에서 가격 없는 상품은 걸러진다.
+        no_kr = 0 if (x.get("kr_price") or 0) > 0 else 1
         buzz = -((x.get("bz") or 0) // 20)
         if x.get("src") == "cosme":
-            return (0, buzz, x.get("rank") or 99)
+            return (0, no_kr, buzz, x.get("rank") or 99)
         if x.get("src") in ("lips", "qoo10"):
-            return (order.get(x.get("src"), 4), buzz, x.get("rank") or 99)
-        return (3, buzz, -(x.get("reviews") or 0))
+            return (order.get(x.get("src"), 4), no_kr, buzz, x.get("rank") or 99)
+        return (3, no_kr, buzz, -(x.get("reviews") or 0))
 
     final_items = sorted(dedup.values(), key=sort_key)
 
