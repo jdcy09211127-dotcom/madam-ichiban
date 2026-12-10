@@ -13,6 +13,12 @@ jp-market/data/latest.json 을 갱신한다. 피클 티켓을 쓰지 않고 GitH
      브랜드·상품명·참고가(엔)·최신 발매일·리뷰 수·평점·이미지·상품 URL.
   5) 네이버 모바일 쇼핑 검색 — 같은 상품의 한국 최저가(원).
   6) open.er-api.com — 엔화→원 환율(무료, 키 없음).
+  7) 일본 현지 버즈 — Yahoo! JAPAN 실시간 검색(야후가 색인한 X 게시물 수·좋아요), Google Japan
+     자동완성(브랜드별로 실제 많이 검색되는 상품 유형), Google Trends Japan 급상승, Yahoo! JAPAN 웹 검색
+     제목을 읽어 상품마다 bz(0~100) 점수를 붙인다. X·인스타그램은 로그인 월이라 직접 못 읽는다.
+     * 인기 리스트 정렬은 (출처, 버즈 20점 묶음, 랭킹) — 현지에서 화제인 상품이 상위로 온다.
+     * X(트위터) 직접(x.com·api.x.com)은 로그인 리다이렉트·403, Instagram 해시태그면은 로그인 월,
+       Yahoo!ショッピング 랭킹/검색(/ranking/, /search)은 HTTP 500 — 이 셋은 쓰지 않는다.
 
   * Qoo10은 HTTP/1.1 요청을 '접근 제한' 페이지로 돌려보내므로 curl --http2 로 받는다.
   * LIPS는 브라우저에 가까운 헤더(Referer·Accept-Language·gzip)가 없으면 CloudFront가 403을 준다.
@@ -36,6 +42,7 @@ import argparse
 import bisect
 import html
 import json
+import math
 import os
 import re
 import subprocess
@@ -692,6 +699,351 @@ def collect_lips(verbose=False):
     return out, "; ".join(notes[:2])
 
 
+# ---------------------------------------------------------------- 일본 현지 버즈
+# Yahoo! JAPAN 실시간 검색(야후가 색인한 X 게시물) · Google Japan 자동완성 · Google Trends Japan
+# · Yahoo! JAPAN 웹 검색을 3시간마다 읽어 상품마다 '현지 화제성'을 점수로 남긴다.
+#
+#   * X(트위터)는 x.com·api.x.com 모두 로그인이 필요해 직접 못 읽는다 → 야후 실시간 검색이 그 역할을 한다.
+#     (응답의 totalResultsAvailable = 그 검색어가 들어간 최근 게시물 수, entry = 본문·좋아요·시각)
+#   * 인스타그램은 해시태그·탐색 페이지가 로그인 월이라 게시물을 못 읽는다 → 야후 검색으로 본
+#     브랜드별 instagram.com 페이지 수를 대신 세고, 직접 수집이 아님을 sources 에 남긴다.
+#   * Yahoo!ショッピング 랭킹/검색(/ranking/, /search)은 데이터센터 IP에 HTTP 500을 준다 → 시도만 하고 ok=false 로 남긴다.
+#   * Google 검색 결과 페이지는 JS만 오고 결과가 없다 → 자동완성·트렌드 RSS만 쓴다.
+BUZZ_H = {"User-Agent": UA, "Accept-Language": "ja-JP,ja;q=0.9"}
+YAHOO_RT = "https://search.yahoo.co.jp/realtime/api/v1/pagination"
+GOOGLE_SUG = "https://suggestqueries.google.com/complete/search"
+GOOGLE_TRENDS = "https://trends.google.co.jp/trending/rss"
+YAHOO_WEB = "https://search.yahoo.co.jp/search"
+BUZZ_MARKET = ["韓国コスメ", "韓国コスメ バズり", "インスタ 韓国コスメ"]
+YAHOO_WEB_QUERIES = ["韓国コスメ 人気", "韓国コスメ ランキング"]
+BUZZ_GAP = 0.7          # 실시간 검색 요청 간격(초)
+BUZZ_MAX = 110          # 실행당 실시간 검색 호출 상한 (건당 약 1.2초 · 20분 제한 안에서)
+INSTA_BRANDS = 5        # 인스타그램 색인을 확인할 브랜드 수(야후 검색 1회씩 · 429 방지 위해 적게)
+WEB_GAP = 6.0           # search.yahoo.co.jp/search 요청 간격(초) — 짧으면 429가 떨어진다
+# 카테고리 → 이름에 유형 낱말이 없을 때 쓰는 일본어 유형어
+CAT_JP = {"마스크팩": "マスク", "세럼·앰플": "美容液", "토너·스킨": "化粧水", "크림": "クリーム",
+          "로션·에멀전": "乳液", "선케어": "日焼け止め", "클렌저": "洗顔", "클렌징": "クレンジング",
+          "립": "リップ", "립·글로스": "リップ", "치크": "チーク", "아이섀도": "シャドウ",
+          "마스카라": "マスカラ", "아이라이너": "ライナー", "파운데이션": "ファンデ",
+          "쿠션": "クッション", "픽서·미스트": "ミスト", "헤어": "シャンプー",
+          "헤어 트리트먼트": "トリートメント", "바디케어": "ボディ", "이너뷰티": "サプリ",
+          "아이크림": "アイクリーム", "메이크업베이스": "下地", "기타": ""}
+
+# 한국어 브랜드명 → 일본어 표기 (실시간 검색·자동완성에 실제로 쓰이는 이름)
+BRAND_JP = {}
+for _jp, _kr in BRANDS:
+    BRAND_JP.setdefault(_kr, _jp)
+for _jp, _kr in BRAND_KEYS.items():
+    if re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", _jp):
+        BRAND_JP.setdefault(_kr, _jp)
+
+
+def jp_brand_of(it):
+    """상품의 일본어 브랜드 표기 — 한국어 브랜드명이 대응표에 있으면 그쪽을 쓴다."""
+    kr = it.get("brand_kr") or ""
+    if kr in BRAND_JP:
+        return BRAND_JP[kr]
+    bj = (it.get("brand_jp") or "").strip()
+    return re.sub(r"\s*[（(][^)）]*[)）]", "", bj).strip()
+
+
+def jp_type_of(it):
+    """상품명에서 찾은 일본어 유형어(セラム·リップ 등). 없으면 카테고리 대표어."""
+    name = it.get("name") or ""
+    for jp, _kr in TYPE_KR:
+        if jp and len(jp) > 1 and jp in name:
+            return jp
+    return CAT_JP.get(it.get("cat") or "", "")
+
+
+def buzz_query(it):
+    """실시간 검색에 넣을 검색어 — (브랜드+유형, 브랜드만)."""
+    brand = jp_brand_of(it)
+    if not brand:
+        return "", ""
+    typ = jp_type_of(it)
+    return (f"{brand} {typ}".strip() if typ else brand), brand
+
+
+def yahoo_realtime(q, timeout=20):
+    """야후 실시간 검색 1회 → (게시물 수, 게시물 목록, 오류)."""
+    try:
+        r = requests.get(YAHOO_RT, headers=BUZZ_H, params={"p": q}, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        return None, [], type(exc).__name__
+    if r.status_code != 200:
+        return None, [], f"HTTP {r.status_code}"
+    try:
+        tl = r.json()["timeline"]
+        return int(tl["head"].get("totalResultsAvailable") or 0), tl.get("entry") or [], ""
+    except Exception:  # noqa: BLE001
+        return None, [], "해석 실패"
+
+
+def collect_yahoo_realtime(queries, gap=BUZZ_GAP, verbose=False):
+    """검색어 목록을 차례로 조회한다. 연속 4회 실패하면 이번 실행에서는 접는다."""
+    got, errors = {}, []
+    for q in queries:
+        n, entries, err = yahoo_realtime(q)
+        if n is None:
+            errors.append(f"{q}:{err}")
+            if len(errors) >= 4:
+                break
+        else:
+            got[q] = {"n": n, "e": entries}
+        if verbose:
+            print(f"  야후 실시간 {q}: " + (str(n) if n is not None else err))
+        time.sleep(gap)
+    return got, "; ".join(errors[:2])
+
+
+def google_suggest(q, timeout=15):
+    """Google Japan 자동완성 — 일본인이 실제로 많이 치는 검색어가 순서대로 온다."""
+    try:
+        r = requests.get(GOOGLE_SUG, headers=BUZZ_H, timeout=timeout,
+                         params={"client": "firefox", "hl": "ja", "gl": "jp", "q": q})
+    except Exception as exc:  # noqa: BLE001
+        return None, type(exc).__name__
+    if r.status_code != 200:
+        return None, f"HTTP {r.status_code}"
+    try:
+        return [str(s) for s in (r.json()[1] or [])], ""
+    except Exception:  # noqa: BLE001
+        return None, "해석 실패"
+
+
+def collect_google_suggest(seeds, gap=0.4, verbose=False):
+    got, errors = {}, []
+    for q in seeds:
+        sug, err = google_suggest(q)
+        if sug is None:
+            errors.append(f"{q}:{err}")
+            if len(errors) >= 4:
+                break
+        else:
+            got[q] = sug
+        if verbose:
+            print(f"  Google 자동완성 {q}: {len(got.get(q) or [])}개" + ("" if sug is not None else f" ({err})"))
+        time.sleep(gap)
+    return got, "; ".join(errors[:2])
+
+
+def collect_google_trends(timeout=20):
+    """Google Trends Japan 급상승 검색어(RSS)."""
+    try:
+        r = requests.get(GOOGLE_TRENDS, headers=BUZZ_H, params={"geo": "JP"}, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        return [], type(exc).__name__
+    if r.status_code != 200:
+        return [], f"HTTP {r.status_code}"
+    out = []
+    for blk in re.findall(r"<item>(.*?)</item>", r.text, re.S):
+        m = re.search(r"<title>(.*?)</title>", blk, re.S)
+        if m:
+            out.append(html.unescape(m.group(1)).strip())
+    return out[:20], ""
+
+
+def collect_yahoo_web(queries, gap=WEB_GAP):
+    """Yahoo! JAPAN 웹 검색 결과 제목 — 인기 기사에 어떤 브랜드가 오르는지 교차 확인."""
+    titles, errors = [], []
+    for q in queries:
+        r = http_get(YAHOO_WEB, BUZZ_H, params={"p": q}, tries=1, timeout=20)
+        if r is None:
+            errors.append(q)
+            continue
+        for m in re.finditer(r"<h3[^>]*>(.*?)</h3>", r.text, re.S):
+            title = clean(re.sub(r"<[^>]+>", "", m.group(1)))
+            if title:
+                titles.append(title)
+        time.sleep(gap)
+    return titles, ("; ".join(errors) if errors else "")
+
+
+def suggest_strength(suggestions, typ):
+    """자동완성 안에서 그 유형어가 몇 번째로 나오는지 → 0~1 (앞일수록 인기)."""
+    if not suggestions or not typ:
+        return 0.0
+    for i, s in enumerate(suggestions):
+        if typ in s:
+            return max(0.0, 1.0 - i / 10.0)
+    return 0.0
+
+
+def buzz_score(x=0, likes=0, sug=0.0, insta=0.0, trend=0, web=0):
+    """현지 화제성 0~100 — X 게시물 수·좋아요, Google 자동완성, 인스타그램 색인 순위, 트렌드·기사.
+
+    insta는 브랜드별 색인 수를 이번 실행에서 줄 세운 0~1 값(절대 수치가 들쭉날쭉해 순위로 쓴다).
+    """
+    s = 45.0 * min(1.0, math.log1p(max(x, 0)) / math.log1p(300))
+    s += 20.0 * min(1.0, math.log1p(max(likes, 0)) / math.log1p(2000))
+    s += 15.0 * max(0.0, min(1.0, sug))
+    s += 10.0 * max(0.0, min(1.0, insta))
+    s += 5.0 if trend else 0.0
+    s += 5.0 * min(1.0, max(web, 0) / 2.0)
+    return int(round(min(100.0, s)))
+
+
+INSTA_COUNT_RE = re.compile(r"約\s*([\d,]{2,})\s*件")
+
+
+def yahoo_insta_count(brand, timeout=20):
+    """야후 검색으로 본 인스타그램 페이지 수(대략). 해시태그 API·탐색 페이지는 로그인 월이라 직접 못 읽는다."""
+    r = http_get(YAHOO_WEB, BUZZ_H, params={"p": f"site:instagram.com {brand}"}, tries=1, timeout=timeout)
+    if r is None:
+        return None
+    m = INSTA_COUNT_RE.search(r.text)
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def collect_insta_counts(brands, gap=WEB_GAP, verbose=False):
+    """브랜드별 인스타그램 색인 수. 한 번 막하면(429) 이번 실행에서는 접는다 — 한도를 아낀다."""
+    got, errors = {}, []
+    for b in brands:
+        n = yahoo_insta_count(b)
+        if n is None:
+            errors.append(b)
+            break
+        got[b] = n
+        if verbose:
+            print(f"  인스타 색인 {b}: {n}")
+        time.sleep(gap)
+    return got, ("; ".join(errors[:2]) if errors else "")
+
+
+def item_buzz(it, rec, used, sug=None, market_sug=None, insta=None,
+              trend_txt="", web_txt=""):
+    """상품 하나의 버즈 필드 — 네트워크 없이 계산만 한다.
+
+    bz 점수(0~100) · bx X 게시물 수 · bl X 좋아요 합 · bi 인스타그램 색인 페이지 수 ·
+    bg Google 자동완성 점수(0~10) · bt 트렌드 매치 · bw 야후 기사 언급 · bq 실제로 검색한 말
+    insta 는 브랜드 → (색인 페이지 수, 이번 실행 순위 0~1).
+    """
+    if not rec:
+        return {}
+    _q, brand = buzz_query(it)
+    n = rec.get("n") or 0
+    likes = 0
+    for e in rec.get("e") or []:
+        try:
+            likes += int(e.get("likesCount") or 0)
+        except (TypeError, ValueError):
+            pass
+    typ = jp_type_of(it)
+    sug_v = suggest_strength((sug or {}).get(brand) or [], typ) if typ else 0.0
+    if typ:
+        sug_v = max(sug_v, suggest_strength(market_sug or [], typ) * 0.6)
+    insta_raw, insta_rel = (insta or {}).get(brand, (0, 0.0))
+    trend_hit = 1 if (brand and brand in (trend_txt or "")) else 0
+    web_hits = ((web_txt or "").count(brand) if brand else 0)
+    if typ and (web_txt or "").count(typ) >= 3:
+        web_hits += 1
+    score = buzz_score(x=n, likes=likes, sug=sug_v, insta=insta_rel, trend=trend_hit, web=web_hits)
+    out = {}
+    if score:
+        out["bz"] = score
+    if n:
+        out["bx"] = n
+        out["bq"] = used or _q
+    if likes:
+        out["bl"] = likes
+    if insta_raw:
+        out["bi"] = int(insta_raw)
+    if sug_v:
+        out["bg"] = int(round(sug_v * 10))
+    if trend_hit:
+        out["bt"] = 1
+    if web_hits:
+        out["bw"] = web_hits
+    return out
+
+
+def collect_buzz(items, sources, max_queries=BUZZ_MAX, gap=BUZZ_GAP, verbose=False):
+    """상품마다 현지 버즈 점수를 붙이고 sources 에 수집원 상태를 남긴다."""
+    order = {"cosme": 0, "lips": 1, "qoo10": 2, "amazon": 3}
+    cands = sorted(items, key=lambda x: (order.get(x.get("src"), 4),
+                                         x.get("rank") or 99, -(x.get("reviews") or 0)))
+    brand_q, type_q, seen, brand_n = [], [], set(), {}
+    for it in cands:
+        q, brand = buzz_query(it)
+        if not brand:
+            continue
+        brand_n[brand] = brand_n.get(brand, 0) + 1
+        if brand not in seen:
+            seen.add(brand)
+            brand_q.append(brand)
+        if q and q != brand and q not in seen:
+            seen.add(q)
+            type_q.append(q)
+    # 유형 검색어(브랜드+세럼 등)를 먼저 — 같은 브랜드 안에서도 무엇이 화제인지 갈린다.
+    # 브랜드만 검색한 값은 유형 검색어가 상한에 잘렸을 때의 대체값으로 쓴다.
+    brand_q.sort(key=lambda b: -brand_n.get(b, 0))
+    brand_budget = min(len(brand_q), max(10, max_queries // 6))
+    queries = (BUZZ_MARKET + type_q + brand_q[:brand_budget])[:max_queries]
+
+    rt, rt_err = collect_yahoo_realtime(queries, gap=gap, verbose=verbose)
+    x_hits = sum(1 for v in rt.values() if v.get("n"))
+    sources.append({"id": "x", "label": "X 버즈(Yahoo! JAPAN 실시간 검색)",
+                    "ok": bool(rt), "total": x_hits, "queries": len(queries),
+                    "note": rt_err or "정상"})
+
+    brands = [b for b in brand_q][:40]
+    sug, sug_err = collect_google_suggest(brands + BUZZ_MARKET, gap=0.4, verbose=verbose)
+    sources.append({"id": "google", "label": "Google Japan 자동완성",
+                    "ok": bool(sug), "total": len(sug), "note": sug_err or "정상"})
+
+    market_sug = []
+    for q in BUZZ_MARKET:
+        market_sug.extend(sug.get(q) or [])
+
+    trends, tr_err = collect_google_trends()
+    sources.append({"id": "google_trends", "label": "Google Trends Japan 급상승",
+                    "ok": bool(trends), "total": len(trends), "note": tr_err or "정상"})
+
+    web_titles, web_err = collect_yahoo_web(YAHOO_WEB_QUERIES)
+    sources.append({"id": "yahoo", "label": "Yahoo! JAPAN 웹 검색",
+                    "ok": bool(web_titles), "total": len(web_titles),
+                    "note": web_err or "정상"})
+
+    # 인스타그램 — 해시태그·탐색 페이지가 로그인 월이라 직접 못 읽는다. 야후가 잡아 둔
+    # instagram.com 페이지 수(브랜드별)를 대신 세고, 직접 수집이 아님을 표시에 남긴다.
+    insta_brands = [b for b in brand_q if b][:INSTA_BRANDS]
+    insta_counts, insta_err = collect_insta_counts(insta_brands, verbose=verbose)
+    sources.append({"id": "insta", "label": "Instagram(야후 색인 경유)",
+                    "ok": bool(insta_counts), "total": len(insta_counts),
+                    "note": (insta_err or "정상") + " · 해시태그 직접 수집은 로그인 필요"})
+
+    trend_txt = " ".join(trends)
+    web_txt = " ".join(web_titles)
+    # 인스타그램 색인 수는 절대값이 들쭉날쭉해(검색 연산자가 느슨하다) 이번 실행 안에서 순위로 바꿔 점수에 쓴다.
+    insta_map = {}
+    if insta_counts:
+        ranked = sorted(insta_counts.items(), key=lambda kv: -kv[1])
+        for i, (b, v) in enumerate(ranked):
+            insta_map[b] = (v, 1.0 - i / max(1, len(ranked)))
+    for it in items:
+        q, brand = buzz_query(it)
+        rec = rt.get(q)
+        used = q
+        if rec is None and brand:
+            rec = rt.get(brand)      # 유형 검색어가 상한에 잘렸으면 브랜드 단위로
+            used = brand
+        if not rec:
+            continue
+        got = item_buzz(it, rec, used, sug=sug, market_sug=market_sug,
+                        insta=insta_map, trend_txt=trend_txt, web_txt=web_txt)
+        if got:
+            it.update(got)
+
+
+    buzz_items = [it for it in items if it.get("bz")]
+    print(f"현지 버즈: {len(buzz_items)}/{len(items)}개 상품에 점수 · "
+          f"X 검색어 {len(rt)}/{len(queries)}건 응답 · Google 자동완성 {len(sug)}건")
+    return {"scored": len(buzz_items),
+            "market": [{"q": q, "n": (rt.get(q) or {}).get("n") or 0} for q in BUZZ_MARKET],
+            "trends": trends[:8]}
+
+
 # ---------------------------------------------------------------- 네이버 최저가
 # 일본어 상품명만으로는 같은 상품을 못 찾는 일이 많다. 상품명의 핵심 단어(5番 白玉グルタチオン 등)를
 # 한국어로 옮겨 검색어를 만들고, 좁은 검색어부터 차례로 시도한다.
@@ -1329,6 +1681,9 @@ def main() -> int:
     ap.add_argument("--no-qoo10", action="store_true", help="Qoo10 Japan 수집 건너뛰기")
     ap.add_argument("--no-lips", action="store_true", help="LIPS 수집 건너뛰기")
     ap.add_argument("--no-new", action="store_true", help="신상(Amazon 발매일 순) 수집 건너뛰기")
+    ap.add_argument("--no-buzz", action="store_true", help="일본 현지 버즈(Yahoo! JAPAN·Google Japan) 수집 건너뛰기")
+    ap.add_argument("--max-buzz", type=int, default=BUZZ_MAX,
+                    help="한 번에 조회할 현지 버즈 검색어 수 상한 (기본 110)")
     ap.add_argument("--skip-naver", action="store_true", help="한국 최저가(네이버) 조회 건너뛰기")
     ap.add_argument("--max-naver", type=int, default=140,
                     help="한 번에 조회할 상품 수 상한 (네이버가 몰리면 막히므로 기본 80)")
@@ -1412,6 +1767,16 @@ def main() -> int:
         it["first"] = prev_items.get(it["id"], {}).get("first", started)
         it.setdefault("pop", True)
         it.setdefault("new", False)
+
+    # 5-1) 일본 현지 버즈 — Yahoo! JAPAN 실시간 검색(X) · Google Japan 자동완성/트렌드
+    buzz_info = {}
+    if not args.no_buzz:
+        try:
+            buzz_info = collect_buzz(items, sources, max_queries=args.max_buzz, verbose=args.verbose)
+        except Exception as exc:  # noqa: BLE001  — 버즈가 실패해도 목록 수집은 계속한다
+            print(f"  ! 현지 버즈 수집 실패: {type(exc).__name__}", file=sys.stderr)
+            sources.append({"id": "x", "label": "X 버즈(Yahoo! JAPAN 실시간 검색)",
+                            "ok": False, "note": type(exc).__name__})
 
     # 6) 네이버 최저가 — 이번 목록의 **모든 상품**을 조회한다(캐시·개수 제한으로 건너뛰지 않는다).
     # 6) 네이버 최저가 — 한국 최저가가 비어 있는 상품 → 오래된 것 순서로 조회한다.
@@ -1524,13 +1889,16 @@ def main() -> int:
             else:
                 it.pop("kr_excluded", None)
 
+    order = {"cosme": 0, "lips": 1, "qoo10": 2, "amazon": 3}
+
     def sort_key(x):
-        order = {"cosme": 0, "lips": 1, "qoo10": 2, "amazon": 3}
+        # 현지 버즈가 세게 붙은 상품을 사이트 랭킹보다 앞에 둔다(20점 단위 묶음 — 랭킹도 함께 본다).
+        buzz = -((x.get("bz") or 0) // 20)
         if x.get("src") == "cosme":
-            return (0, x.get("rank") or 99)
+            return (0, buzz, x.get("rank") or 99)
         if x.get("src") in ("lips", "qoo10"):
-            return (order.get(x.get("src"), 4), x.get("rank") or 99)
-        return (3, -(x.get("reviews") or 0))
+            return (order.get(x.get("src"), 4), buzz, x.get("rank") or 99)
+        return (3, buzz, -(x.get("reviews") or 0))
 
     final_items = sorted(dedup.values(), key=sort_key)
 
@@ -1543,6 +1911,8 @@ def main() -> int:
         "sources": sources,
         "items": final_items,
     }
+    if buzz_info:
+        data["buzz"] = {"at": started, **buzz_info}
     print(f"최종 {len(final_items)}개 · 1엔 = {data['fx']['jpy_krw']}원")
 
     if args.dry_run:
