@@ -730,35 +730,229 @@ BRAND_ALIASES = {
 }
 
 
-def kr_queries(item) -> list[str]:
-    """상품 하나에 시도할 네이버 검색어(좁은 것 → 넓은 것)."""
-    brand = (item.get("brand_kr") or "").strip()
-    name = item.get("name") or ""
-    cat = (item.get("type_kr") or "").strip()
-    low = name.lower()
+# 상품명 통째 대응 — 카타카나 상품명을 한국 판매명으로 옮긴다.
+# 브랜드+타입만으로 검색하면 같은 브랜드의 다른 상품이 잡히므로, 이름을 아는 상품은 이름으로 찾는다.
+JP_KR_PHRASES = [
+    # 롬앤 (rom&nd)
+    ("アンドバイロムアンド グラッシーボムティント", "글래시 봄 틴트"),
+    ("グラッシーボムティント", "글래시 봄 틴트"),
+    ("グラスティングカラーグロス", "글래스팅 컬러 글로스"),
+    ("グラスティングメルティングバーム", "글래스팅 멜팅 밤"),
+    ("ザ ジューシーラスティングティント", "쥬시 래스팅 틴트"),
+    ("ジューシーラスティングティント", "쥬시 래스팅 틴트"),
+    ("ジューシーフラッシュリップオイル", "쥬시 플래시 립 오일"),
+    ("ザユニバース リキッドグリッター", "더 유니버스 리퀴드 글리터"),
+    ("リキッドグリッター", "리퀴드 글리터"),
+    ("スライドインシングル", "슬라이드 인 싱글"),
+    ("デュイフルウォーターティント", "듀이풀 워터 틴트"),
+    ("ハンオールブロウカラ", "한올 브로우 카라"),
+    ("ハンオールフィックスマスカラ", "한올 픽스 마스카라"),
+    ("ハンオールラッシュセラム", "한올 래쉬 세럼"),
+    ("ベターザンパレット", "베러 댄 팔레트"),
+    ("ベターザンチーク", "베러 댄 치크"),
+    ("ベターザンアイズ", "베러 댄 아이즈"),
+    ("ベターザンコントゥア", "베러 댄 컨투어"),
+    # 데이지크 (dasique)
+    ("ムードシャドウパレット", "무드 섀도우 팔레트"),
+    ("ブレンディングムードチーク", "블렌딩 무드 치크"),
+    ("ソフトブラーチーク", "소프트 블러 치크"),
+    ("ジューシーデュイティント", "쥬시 듀이 틴트"),
+    # 라네즈 (LANEIGE)
+    ("リップスリーピングマスク", "립 슬리핑 마스크"),
+    ("バウンシーアイスリーピングマスク", "바운시 아이 슬리핑 마스크"),
+    ("リップグロウィバーム", "립 글로이 밤"),
+    ("グレイズ ティントリップセラム", "글레이즈 틴티드 립 세럼"),
+    ("ジュースポップボックスリップティント", "쥬스 팝 박스 립 틴트"),
+    # 아누아 (Anua)
+    ("ドクダミ ポアコントロールクレンジングオイル", "어성초 포어 컨트롤 클렌징 오일"),
+    ("ドクダミ77 % 鎮静マスクパック", "어성초 77 진정 마스크"),
+    ("ドクダミ77% 鎮静マスクパック", "어성초 77 진정 마스크"),
+    ("ドクダミ 77 スージングトナー", "어성초 77 수딩 토너"),
+    ("ビタミン10ポアストリクスセラムマスク", "비타민 10 포어 트릭스 세럼 마스크"),
+    ("ビタミン10 ポアストリックスセラム", "비타민 10 포어 트릭스 세럼"),
+    ("ポアストリクスセラム", "포어 트릭스 세럼"),
+    ("レチノール0.3 ナイアシンナイトケアマスク", "레티놀 0.3 나이아신 나이트 케어 마스크"),
+    ("レチノール0.3 ナイアシンリニューイングセラム", "레티놀 0.3 나이아신 리뉴잉 세럼"),
+    ("レチノール 0.1 カフェイン リバイタライジング アイクリーム", "레티놀 0.1 카페인 리바이탈라이징 아이크림"),
+    ("PDRNヒアルロン酸モイスチャーリップセラム", "PDRN 히알루론산 모이스처 립 세럼"),
+    ("PDRN 100 ヒアルロン酸ブースタートナー", "PDRN 100 히알루론산 부스터 토너"),
+    ("PDRN 100 ヒアルロン酸", "PDRN 100 히알루론산"),
+    ("桃70%ナイアシンセラム", "복숭아 70 나이아신 세럼"),
+    ("桃70％ナイアシンセラム", "복숭아 70 나이아신 세럼"),
+    ("桃70％ナイアシンシートマスク", "복숭아 70 나이아신 마스크"),
+    ("桃77％ナイアシンエッセンストナー", "복숭아 77 나이아신 에센스 토너"),
+    ("アゼライン酸15 インテンスカーミングセラム", "아젤라인산 15 인텐스 카밍 세럼"),
+    ("アヌアPHセラムインマスク", "PH 세럼 인 마스크"),
+    # 클리오 (CLIO)
+    ("プロ アイ パレット エアー", "프로 아이 팔레트 에어"),
+    ("プロ アイ パレット", "프로 아이 팔레트"),
+    ("ミューズマスターパレット", "뮤즈 마스터 팔레트"),
+    ("プリズム ハイライター", "프리즘 하이라이터"),
+    ("クリスタル グラム ティント", "크리스탈 그램 틴트"),
+    ("エッセンシャルブラッシュタップ", "에센셜 블러시 탭"),
+    # 에뛰드 (ETUDE)
+    ("マイスイートパレット", "마이 스위트 팔레트"),
+    ("カールフィックスマスカラ スキニー", "컬 픽스 마스카라 스키니"),
+    ("カールフィックスマスカラ", "컬 픽스 마스카라"),
+    ("コントゥアパウダー", "컨투어 파우더"),
+    ("ジンジャーシュガーカラーリップセラム", "진저 슈가 컬러 립 세럼"),
+    ("ソフトフィクシングティント", "소프트 픽싱 틴트"),
+    ("デュオフィクシングティント", "듀오 픽싱 틴트"),
+    ("ぽよんアイメイカー", "뽀용 아이 메이커"),
+    # 페리페라 (peripera)
+    ("オール テイク ムード パレット", "올 테이크 무드 팔레트"),
+    ("オールテイクムードライクパレット", "올 테이크 무드 라이크 팔레트"),
+    ("ピュアブラッシュドサンシャインチーク", "퓨어 브러시드 선샤인 치크"),
+    ("ピュア ブラッシュド サンシャイン チーク", "퓨어 브러시드 선샤인 치크"),
+    ("インク グラスティング リップ グロス", "잉크 글래스팅 립 글로스"),
+    ("ウォーター ベアー ティント", "워터 베어 틴트"),
+    ("スピーディー スキニー ブロウ マスカラ", "스피디 스키니 브로우 마스카라"),
+    ("インク ポケット シャドウ パレット", "잉크 포켓 섀도우 팔레트"),
+    ("インク ムード グロイ ティント", "잉크 무드 글로이 틴트"),
+    ("シロッピー トック チーク", "시럽피 톡 치크"),
+    ("ムードグロイティント", "무드 글로이 틴트"),
+    # 토리든 (Torriden)
+    ("ダイブイン セラム", "다이브인 세럼"),
+    ("ダイブインセラム", "다이브인 세럼"),
+    ("ダイブインスージングクリーム", "다이브인 수딩 크림"),
+    ("ソリッドイン セラミド リップエッセンス", "솔리드인 세라마이드 립 에센스"),
+    ("ソリッドイン セラミド クリーム", "솔리드인 세라마이드 크림"),
+    ("セルメイジング コラーゲン ファーミング クリーム", "셀메이징 콜라겐 퍼밍 크림"),
+    ("セルメイジング コラーゲン リップエッセンス", "셀메이징 콜라겐 립 에센스"),
+    ("セルメイジング ビタC ブライトニングマスク", "셀메이징 비타C 브라이트닝 마스크"),
+    ("バランスフル シカマスク", "밸런스풀 시카 마스크"),
+    # 티르티르 (TIRTIR)
+    ("ウォーターリズムグロウティント", "워터리즘 글로우 틴트"),
+    ("マスクフィットトーンアップエッセンス", "마스크 핏 톤업 에센스"),
+    # 힌스 (hince)
+    ("シングルアイシャドウ", "싱글 아이섀도우"),
+    ("トゥルーディメンショングロウチーク", "트루 디멘션 글로우 치크"),
+    ("トゥルーディメンションラディアンスバーム", "트루 디멘션 래디언스 밤"),
+    ("ニューデップスアイシャドウパレット", "뉴 뎁스 아이섀도우 팔레트"),
+    ("ニュー・ブラーティント", "뉴 블러 틴트"),
+    ("ロウグロウジェルティント", "로우 글로우 젤 틴트"),
+    # 이니스프리 (innisfree)
+    ("オーキッド アイクリーム", "오키드 아이크림"),
+    ("グリーンティー ヒアルロン アイ＆フェイスボール", "그린티 히알루론 아이앤페이스 볼"),
+    ("グリーンティーPDRN バウンス アイ＆スポット セラム", "그린티 PDRN 바운스 아이앤스팟 세럼"),
+    ("グリーンティーPDRN ファーミング アイパッチ", "그린티 PDRN 퍼밍 아이패치"),
+    ("グリーンティーPDRN アドバンスド クリーム", "그린티 PDRN 어드밴스드 크림"),
+    ("ノーセバム ミネラルパウダー N", "노세범 미네랄 파우더 N"),
+    # 마녀공장 (manyo)
+    ("ガラクエッセンスシートマスク", "갈락 에센스 시트 마스크"),
+    ("ガラクナイアシン2.0エッセンス", "갈락 나이아신 2.0 에센스"),
+    ("ピュア クレンジング オイル", "퓨어 클렌징 오일"),
+    # 넘버즈인 (numbuzin)
+    ("パントテン酸スキンケア100フィルターパウダー", "판테텐산 스킨케어 100 필터 파우더"),
+    ("すべすべキメケアシートマスク", "매끈 결 케어 시트 마스크"),
+    ("白玉グルタチオンCふりかけマスク", "백옥 글루타치온C 마스크"),
+    ("白玉グルタチオンC美容液", "백옥 글루타치온C 세럼"),
+    ("NMNコラーゲンオールナイトオーロラアイパッチ", "NMN 콜라겐 올나이트 오로라 아이패치"),
+    ("NMNレチノールリフトアイクリーム", "NMN 레티놀 리프트 아이크림"),
+    # 닥터멜락신 (Dr.Melaxin)
+    ("カルシウムボンディングアイクリーム", "칼슘 본딩 아이크림"),
+    ("レチノールアイファルトアイバッククリーム", "레티놀 아이폴트 아이백 크림"),
+    # 더샘 (the SAEM)
+    ("カバーパーフェクション チップコンシーラー", "커버 퍼펙션 칩 컨실러"),
+    # 바닐라코 (banila co)
+    ("ムードオンアイパレット", "무드 온 아이팔레트"),
+    # 바이오던스 (Biodance)
+    ("キャビアPDRNリポソームバブルブースター", "캐비어 PDRN 리포좀 버블 부스터"),
+    ("キャビアPDRN アイパッチ", "캐비어 PDRN 아이패치"),
+    ("コラーゲンペプチド アイパッチ", "콜라겐 펩타이드 아이패치"),
+    # 스킨1004
+    ("プロバイオシカバクチオールアイクリーム", "프로바이오 시카 바쿠치올 아이크림"),
+    ("マダガスカルセンテラ セラム", "마다가스카르 센텔라 세럼"),
+    # 씨엔24 (CN24)
+    ("360度ショットPDRNアイクリーム", "360도 샷 PDRN 아이크림"),
+    # 아비브 (Abib)
+    ("PDRNレチナールアイパッチ", "PDRN 레티날 아이패치"),
+    ("コラーゲン アイクリーム 復活草チューブ", "콜라겐 아이크림 부활초 튜브"),
+    # 아이오페 (IOPE)
+    ("スーパーバイタル アイクリーム", "수퍼 바이탈 아이크림"),
+    # 에스쁘아 (espoir)
+    ("アイコアパレット", "아이코어 팔레트"),
+    ("ウォータースプラッシュサンクリーム セラミド", "워터 스플래시 선크림 세라마이드"),
+    ("ノーウェアリップスティックバーミンググロー", "노웨어 립스틱 버닝 글로우"),
+    # 웨이크메이크 (WAKEMAKE)
+    ("ウォータフルグロウティント", "워터풀 글로우 틴트"),
+    ("ソフトシアーマルチパレット", "소프트 시어 멀티 팔레트"),
+    ("ソフトブラーリングアイパレット", "소프트 블러링 아이팔레트"),
+    # 조선미녀 (Beauty of Joseon)
+    ("高麗人参アイクリーム", "인삼 아이크림"),
+    ("ダイナスティクリーム", "다이너스티 크림"),
+    # 코스알엑스 (COSRX)
+    ("フルフィットプロポリスシナジートナー", "풀핏 프로폴리스 시너지 토너"),
+    # 메디큐브 (medicube)
+    ("PDRNピンクペプチドアイクリーム", "PDRN 핑크 펩타이드 아이크림"),
+    ("PDRNピンクアンプル", "PDRN 핑크 앰플"),
+    # 3CE
+    ("ガミーオイルティント", "오일 틴트"),
+    ("グレイジーリップグロウ", "립 글로우"),
+    ("ブラッシュライター", "블러시 라이터"),
+    # 기타 카타카나 (Qoo10·Amazon 상품명에 섞여 오는 말)
+    ("まつ毛美容液", "속눈썹 세럼"),
+    ("まつ毛ケア", "속눈썹 케어"),
+    ("樺の木", "자작나무"),
+    ("水分クレンザー", "수분 클렌저"),
+]
 
-    toks: list[tuple[int, str]] = []
-    for m in re.finditer(r"(\d+)\s*番", name):
-        toks.append((m.start(), f"{m.group(1)}번"))
-    for jp, kr in JP_KR_TOKENS:
+# 이름에 남은 카타카나 낱말 → 한국어 (상품명 통째 대응이 안 된 것들의 뼈대)
+JP_KR_EXTRA = [
+    ("ドクダミ", "어성초"), ("桃", "복숭아"), ("パントテン酸", "판테텐산"),
+    ("高麗人参", "인삼"), ("復活草", "부활초"), ("キャビア", "캐비어"),
+    ("リポソーム", "리포좀"), ("バクチオール", "바쿠치올"), ("センテラ", "센텔라"),
+    ("マダガスカル", "마다가스카르"), ("ポア", "포어"), ("カーミング", "카밍"),
+    ("インテンス", "인텐스"), ("ナイトケア", "나이트 케어"), ("モイスチャー", "모이스처"),
+    ("グリッター", "글리터"), ("ラッシュ", "래쉬"), ("ブロウ", "브로우"),
+    ("スージング", "수딩"), ("鎮静", "진정"),
+    ("アイパッチ", "아이패치"), ("アイクリーム", "아이크림"), ("アイシャドウ", "아이섀도우"),
+    ("ハイライター", "하이라이터"), ("コンシーラー", "컨실러"), ("ミネラル", "미네랄"),
+    ("スペシャルセット", "스페셜 세트"), ("福袋", "복주머니"),
+]
+
+_PHRASE_PATS = [(re.compile(r"\s*".join(re.escape(c) for c in jp.replace(" ", ""))), kr)
+                for jp, kr in sorted(JP_KR_PHRASES, key=lambda x: -len(x[0]))]
+
+
+def ko_name(name):
+    """카타카나 상품명을 한국 판매명 쪽으로 옮긴다(모르는 말은 그대로 둔다)."""
+    s = re.sub(r"\s+", " ", (name or "").replace("％", "%").replace("　", " "))
+    for pat, kr in _PHRASE_PATS:
+        s = pat.sub(f" {kr} ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def kr_queries(it):
+    """상품 하나에 시도할 네이버 검색어 목록(좁은 것 → 넓은 것)."""
+    brand = (it.get("brand_kr") or "").strip()
+    ko = ko_name(it.get("name") or "")
+    cat = (it.get("type_kr") or "").strip()
+
+    # 이름에서 뽑은 한국어 낱말(상품명 통째 대응 결과)을 이름 순서대로 모은다.
+    found = [(m.start(), m.group(0)) for m in re.finditer(r"[가-힣][가-힣0-9]*", ko)]
+    low = ko.lower()
+    for jp, kr in JP_KR_TOKENS + JP_KR_EXTRA:
         pos = low.find(jp.lower())
         if pos >= 0:
-            toks.append((pos, kr))
-    ordered: list[str] = []
-    for _pos, kr in sorted(toks, key=lambda x: x[0]):
-        if kr not in ordered:
-            ordered.append(kr)
-    toks = ordered
-    latin: list[str] = []
-    for w in re.findall(r"[A-Za-z][A-Za-z0-9&.'’+-]{2,}", name):
-        if w.lower() in JP_STOP_LATIN or w.lower() in brand.lower():
+            found.append((pos, kr))
+    for m in re.finditer(r"(\d+)\s*番", ko):
+        found.append((m.start(), f"{m.group(1)}번"))
+    toks = []
+    for _pos, kr in sorted(found, key=lambda x: x[0]):
+        if kr not in toks and kr != brand:
+            toks.append(kr)
+
+    latin = []
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9&.'’+-]{2,}", ko):
+        if w.lower() in JP_STOP_LATIN or w.lower() in (brand or "").lower():
             continue
         if w.lower() not in [x.lower() for x in latin]:
             latin.append(w)
 
     out = []
     if brand and toks:
-        out.append(" ".join([brand] + toks[:3] + ([cat] if cat and cat not in toks[:3] else [])))
+        out.append(" ".join([brand] + toks[:3] + ([cat] if cat and len(toks) < 2 and cat not in toks else [])))
     if brand and latin and cat:
         out.append(" ".join([brand] + latin[:2] + [cat]))
     if brand and latin:
@@ -817,9 +1011,16 @@ def want_words(item):
     if not words:
         words = list(WANT_WORDS.get(item.get("type_kr") or "", ()))
     if not words:
-        nm = _norm_name(item.get("name"))
+        nm = _norm_name(ko_name(item.get("name")))
         words = [w for w in TYPE_WORDS if w in nm]
     return words
+
+# 검색어에서 흔한 타입 낱말 — 이것만 맞는 후보로는 같은 상품이라 할 수 없다.
+GENERIC_KO = {w for words in list(WANT_WORDS.values()) + [TYPE_WORDS] for w in words} | {
+    "마스크팩", "아이섀도", "립·글로스", "메이크업", "소품", "이너뷰티", "아이크림", "아이패치",
+    "립케어", "선크림", "클렌저", "파운데이션",
+}
+
 
 
 def pick_kr(item, cands):
@@ -848,17 +1049,24 @@ def pick_kr(item, cands):
         n = _norm_name(name)
         if not price or not type_ok(n):
             continue
-        scored.append((brand_in(n), sum(1 for k in key if k and k in n), price, name, url))
+        scored.append((brand_in(n), sum(1 for k in key if k and k in n), price, name, url,
+                       (c.get("ship") if isinstance(c, dict) else None)))
     if not scored:
         return None
     if any(s[0] for s in scored):
         scored = [s for s in scored if s[0]]
+    need = [k for k in key if k not in GENERIC_KO]
+    if need:
+        matched = [s for s in scored if any(k in _norm_name(s[3]) for k in need)]
+        if not matched:
+            return None  # 이름의 특징 낱말이 하나도 안 맞으면 다른 상품이다 — 가격을 지어내지 않는다
+        scored = matched
     best_hit = max(s[1] for s in scored)
     pick = [s for s in scored if s[1] == best_hit]
     single = [s for s in pick if not BUNDLE_RE.search(s[3] or "")]
     pool = [s for s in (single or pick) if s[2] >= 1000] or single or pick
-    _, _, price, name, url = min(pool, key=lambda s: s[2])
-    return name, int(price), bool(BUNDLE_RE.search(name)), url
+    _, _, price, name, url, ship = min(pool, key=lambda s: s[2])
+    return name, int(price), bool(BUNDLE_RE.search(name)), url, ship
 
 
 # 카드 안에서 그대로 쓸 수 있는 판매처 링크(직접 상품 페이지).
@@ -902,6 +1110,24 @@ def _kr_card_url(card):
     return ""
 
 
+KR_FREE_SHIP_RE = re.compile(r"(무료\s*배송|배송비\s*무료|무료배송)")
+KR_PAID_SHIP_RE = re.compile(r"배송비\s*([\d,]{3,7})\s*원")
+
+
+def _kr_ship(card):
+    """카드에서 국내 배송비를 읽는다 — 무료배송이면 0, 유료면 금액, 못 읽으면 None."""
+    t = card or ""
+    if KR_FREE_SHIP_RE.search(t):
+        return 0
+    m = KR_PAID_SHIP_RE.search(t)
+    if m:
+        try:
+            return int(m.group(1).replace(",", ""))
+        except ValueError:
+            return None
+    return None
+
+
 def naver_search(query, limit=12):
     """네이버 모바일 쇼핑 검색 결과의 (상품명, 가격, 상품 링크) 목록.
 
@@ -942,11 +1168,13 @@ def naver_search(query, limit=12):
         pr = [int(x.replace(",", "")) for x in
               re.findall(r'>([\d,]{3,9})</span><span class="[^"]{4,}">원<', window)]
         if pr:
-            # 링크는 카드 이미지보다 앞쪽에 있어 뒤쪽만 보면 놓친다 — 카드 블록 전체를 본다.
+            # 링크·가격·배송비는 이 상품 카드 안에서만 읽는다(다음 카드 가격을 끌어오지 않게).
             bounds = _kr_card_bounds(text, idx)
             card = text[bounds[0]:bounds[1]] if bounds else text[max(0, idx - 2000): idx + 3500]
-            pairs.append({"name": name, "price": min(pr[:2]),
-                          "url": _kr_card_url(card)})
+            card_pr = [int(x.replace(",", "")) for x in
+                       re.findall(r'>([\d,]{3,9})</span><span class="[^"]{4,}">원<', card)]
+            pairs.append({"name": name, "price": min(card_pr[:2]) if card_pr else min(pr[:2]),
+                          "url": _kr_card_url(card), "ship": _kr_ship(card)})
             cursor = max(cursor, idx + 1)
     return pairs[:limit]
 
@@ -962,12 +1190,12 @@ def naver_probe():
         return False
 
 
-def naver_price(item, max_queries=3):
-    """상품의 한국 최저가를 찾는다 → (이름, 가격, 묶음여부, 검색어)."""
+def naver_price(item, max_queries=4):
+    """상품의 한국 최저가를 찾는다 → (이름, 가격, 묶음여부, 검색어, 링크, 배송비)."""
     for q in kr_queries(item)[:max_queries]:
         got = pick_kr(item, naver_search(q))
         if got:
-            return got[0], got[1], got[2], q, got[3]
+            return got[0], got[1], got[2], q, got[3], got[4]
         time.sleep(0.4)
     return None
 
@@ -1086,7 +1314,7 @@ def main() -> int:
     ap.add_argument("--no-lips", action="store_true", help="LIPS 수집 건너뛰기")
     ap.add_argument("--no-new", action="store_true", help="신상(Amazon 발매일 순) 수집 건너뛰기")
     ap.add_argument("--skip-naver", action="store_true", help="한국 최저가(네이버) 조회 건너뛰기")
-    ap.add_argument("--max-naver", type=int, default=80,
+    ap.add_argument("--max-naver", type=int, default=140,
                     help="한 번에 조회할 상품 수 상한 (네이버가 몰리면 막히므로 기본 80)")
     ap.add_argument("--no-stock", action="store_true", help="Amazon 품절 확인 건너뛰기")
     ap.add_argument("--max-stock", type=int, default=40, help="품절 확인할 Amazon 상품 수")
@@ -1185,6 +1413,7 @@ def main() -> int:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
             it["kr_bundle"] = old.get("kr_bundle")
+            it["kr_ship"] = old.get("kr_ship")
             it["kr_url"] = old.get("kr_url")
             it["kr_query"] = old.get("kr_query")
             it["kr_at"] = old.get("kr_at")
@@ -1193,16 +1422,18 @@ def main() -> int:
         tried += 1
         if res:
             naver_ok += 1
-            kr_name, kr_price, kr_bundle, kr_query, kr_url = res
+            kr_name, kr_price, kr_bundle, kr_query, kr_url, kr_ship = res
             it["kr_price"], it["kr_name"] = int(kr_price), kr_name
             it["kr_bundle"] = kr_bundle
             it["kr_query"] = kr_query
             it["kr_url"] = kr_url
+            it["kr_ship"] = kr_ship
             it["kr_at"] = started
         else:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
             it["kr_bundle"] = old.get("kr_bundle")
+            it["kr_ship"] = old.get("kr_ship")
             it["kr_url"] = old.get("kr_url")
             it["kr_query"] = old.get("kr_query") or (kr_queries(it)[0] if kr_queries(it) else "")
             it["kr_at"] = old.get("kr_at")

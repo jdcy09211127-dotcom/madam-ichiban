@@ -122,6 +122,34 @@ class CardBoundsTest(unittest.TestCase):
             collect._kr_card_url('href="https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=999&amp;cat_id=1"'),
             "https://search.shopping.naver.com/catalog/999")
 
+    def test_card_ship_free_and_paid(self):
+        """카드에서 국내 배송비를 읽는다 — 무료배송은 0, 유료는 금액, 모르면 None."""
+        free = '<li class="item"><span>12,000원</span> <span class="ship">무료배송</span></li>'
+        paid = '<li class="item"><span>12,000원</span> <span class="ship">배송비 3,000원</span></li>'
+        unknown = '<li class="item"><span class="ship">판매자배송</span></li>'
+        self.assertEqual(collect._kr_ship(free), 0)
+        self.assertEqual(collect._kr_ship(paid), 3000)
+        self.assertIsNone(collect._kr_ship(unknown))
+
+
+class KoPhraseTest(unittest.TestCase):
+    def test_lips_product_name_is_translated(self):
+        """카타카나 상품명을 한국 판매명으로 옮겨 검색어를 만든다(브랜드+타입만으로는 다른 상품이 잡힌다)."""
+        item = {"brand_kr": "롬앤", "name": "ハンオールブロウカラ", "cat": "기타", "type_kr": ""}
+        self.assertEqual(collect.kr_queries(item)[0], "롬앤 한올 브로우 카라")
+        item2 = {"brand_kr": "데이지크", "name": "ブレンディングムードチーク", "cat": "치크", "type_kr": ""}
+        self.assertEqual(collect.kr_queries(item2)[0], "데이지크 블렌딩 무드 치크")
+
+    def test_pick_skips_cheaper_other_product(self):
+        """이름 낱말이 안 맞는 싼 상품을 고르지 않는다."""
+        item = {"brand_kr": "롬앤", "name": "ハンオールブロウカラ", "cat": "기타", "type_kr": ""}
+        cands = [{"name": "롬앤 쥬시 래스팅 틴트 10호", "price": 8900, "url": "b", "ship": 3000},
+                 {"name": "롬앤 한올 브로우 카라 01", "price": 12000, "url": "a", "ship": 0}]
+        got = collect.pick_kr(item, cands)
+        self.assertEqual(got[0], "롬앤 한올 브로우 카라 01")
+        self.assertEqual(got[1], 12000)
+        self.assertEqual(got[4], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
