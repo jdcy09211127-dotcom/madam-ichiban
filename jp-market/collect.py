@@ -1115,16 +1115,27 @@ KR_PAID_SHIP_RE = re.compile(r"배송비\s*([\d,]{3,7})\s*원")
 
 
 def _kr_ship(card):
-    """카드에서 국내 배송비를 읽는다 — 무료배송이면 0, 유료면 금액, 못 읽으면 None."""
-    t = card or ""
-    if KR_FREE_SHIP_RE.search(t):
-        return 0
-    m = KR_PAID_SHIP_RE.search(t)
-    if m:
+    """카드에서 국내 배송비를 읽는다 — 무료배송이면 0, 유료면 금액, 못 읽으면 None.
+
+    네이버 모바일 쇼핑은 '배송비'와 '2,500원'을 서로 다른 태그에 나눠 두므로
+    태그를 걷어낸 글자에서 찾는다. 카드 안에서 가장 앞에 나오는 배송 표시를 쓴다.
+    """
+    t = re.sub(r"<[^>]+>", " ", card or "")
+    t = re.sub(r"\s+", " ", t)
+    hits = []
+    for m in re.finditer(r"배송비\s*무료", t):
+        hits.append((m.start(), 0))
+    for m in re.finditer(r"배송비\s*([\d,]{3,7})\s*원", t):
         try:
-            return int(m.group(1).replace(",", ""))
+            hits.append((m.start(), int(m.group(1).replace(",", ""))))
         except ValueError:
-            return None
+            pass
+    if hits:
+        return sorted(hits)[0][1]
+    if re.search(r"이상\s*무료배송", t):
+        return None  # 조건부 무료 — 이 상품의 배송비는 알 수 없다
+    if re.search(r"무료배송", t):
+        return 0
     return None
 
 

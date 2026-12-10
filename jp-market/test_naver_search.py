@@ -124,12 +124,15 @@ class CardBoundsTest(unittest.TestCase):
 
     def test_card_ship_free_and_paid(self):
         """카드에서 국내 배송비를 읽는다 — 무료배송은 0, 유료는 금액, 모르면 None."""
-        free = '<li class="item"><span>12,000원</span> <span class="ship">무료배송</span></li>'
-        paid = '<li class="item"><span>12,000원</span> <span class="ship">배송비 3,000원</span></li>'
-        unknown = '<li class="item"><span class="ship">판매자배송</span></li>'
+        # 네이버는 '배송비'와 금액을 서로 다른 태그에 나눠 둔다(태그를 걷어낸 글자에서 찾는다).
+        free = '<li><span>9,900</span><span class="a">원</span><span>배송비</span><span>무료</span></li>'
+        paid = '<li><span>12,000</span><span class="a">원</span><span>배송비</span><span>2,500원</span></li>'
+        unknown = '<li><span>12,000</span><span class="a">원</span><span>판매자배송</span></li>'
+        cond = '<li><span>12,000</span><span class="a">원</span>20,000원 이상 무료배송</li>'
         self.assertEqual(collect._kr_ship(free), 0)
-        self.assertEqual(collect._kr_ship(paid), 3000)
+        self.assertEqual(collect._kr_ship(paid), 2500)
         self.assertIsNone(collect._kr_ship(unknown))
+        self.assertIsNone(collect._kr_ship(cond))
 
 
 class KoPhraseTest(unittest.TestCase):
