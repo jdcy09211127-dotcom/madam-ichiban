@@ -1065,6 +1065,13 @@ def pick_kr(item, cands):
     pick = [s for s in scored if s[1] == best_hit]
     single = [s for s in pick if not BUNDLE_RE.search(s[3] or "")]
     pool = [s for s in (single or pick) if s[2] >= 1000] or single or pick
+    # 낱개·샘플(마스크 1매 등)만 골라 최저가로 잡히는 것을 막는다 — 후보가 넉넉하면 중앙값의 40% 미만은 버린다.
+    if len(pool) >= 3:
+        prices = sorted(s[2] for s in pool)
+        floor = prices[len(prices) // 2] * 0.4
+        kept = [s for s in pool if s[2] >= floor]
+        if kept:
+            pool = kept
     _, _, price, name, url, ship = min(pool, key=lambda s: s[2])
     return name, int(price), bool(BUNDLE_RE.search(name)), url, ship
 

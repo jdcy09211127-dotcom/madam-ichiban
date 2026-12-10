@@ -156,6 +156,16 @@ class CardBoundsTest(unittest.TestCase):
         self.assertEqual(pairs[0]["ship"], 2500)
         self.assertTrue(pairs[0]["url"].startswith("https://smartstore.naver.com/"))
 
+    def test_single_sheet_price_is_not_taken_as_lowest(self):
+        """마스크 1매처럼 낱개로 팔리는 싼 값이 최저가로 잡히지 않는다."""
+        item = {"brand_kr": "아누아", "name": "PDRNヒアルロン酸 カプセル100セラムマスクパック",
+                "cat": "세럼·앰플", "type_kr": ""}
+        cands = [{"name": "아누아 PDRN 히알루론산 캡슐 100 세럼 마스크 23ml 1매, 1개", "price": 2000, "url": "a", "ship": 3000},
+                 {"name": "아누아 PDRN 히알루론산 캡슐 100 세럼 마스크 10매", "price": 16900, "url": "b", "ship": 0},
+                 {"name": "아누아 피디알엔 히알루론산 캡슐 100 세럼 마스크 10매", "price": 17500, "url": "d", "ship": 2500}]
+        got = collect.pick_kr(item, cands)
+        self.assertEqual(got[1], 16900)
+
 class KoPhraseTest(unittest.TestCase):
     def test_lips_product_name_is_translated(self):
         """카타카나 상품명을 한국 판매명으로 옮겨 검색어를 만든다(브랜드+타입만으로는 다른 상품이 잡힌다)."""
