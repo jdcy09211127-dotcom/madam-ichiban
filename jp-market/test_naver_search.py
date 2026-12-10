@@ -135,6 +135,27 @@ class CardBoundsTest(unittest.TestCase):
         self.assertIsNone(collect._kr_ship(cond))
 
 
+    def test_name_split_by_mark_is_found(self):
+        """검색어와 겹치는 글자가 <mark>로 갈라져 있어도 그 상품 카드의 가격을 읽는다."""
+        page = """<html><body><ul>
+<li class="item"><a href="https://smartstore.naver.com/romand/products/77"></a>
+<img src="https://shopping-phinf.pstatic.net/main_7/a.jpg" alt="<mark>롬앤</mark> 더 <mark>쥬시 래스팅 틴트</mark> 3.5g">
+<span>13,000</span><span class="KKzQovhJ">원</span><span>9,900</span><span class="KKzQovhJ">원</span>
+<span>배송비</span><span>2,500원</span></li></ul></body></html>"""
+        class Resp:
+            status_code = 200
+            text = page
+        orig = collect.http_get
+        collect.http_get = lambda *a, **k: Resp()
+        try:
+            pairs = collect.naver_search("롬앤 쥬시 래스팅 틴트")
+        finally:
+            collect.http_get = orig
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0]["price"], 9900)
+        self.assertEqual(pairs[0]["ship"], 2500)
+        self.assertTrue(pairs[0]["url"].startswith("https://smartstore.naver.com/"))
+
 class KoPhraseTest(unittest.TestCase):
     def test_lips_product_name_is_translated(self):
         """카타카나 상품명을 한국 판매명으로 옮겨 검색어를 만든다(브랜드+타입만으로는 다른 상품이 잡힌다)."""

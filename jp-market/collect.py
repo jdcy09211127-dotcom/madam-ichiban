@@ -1140,10 +1140,11 @@ def _kr_ship(card):
 
 
 def naver_search(query, limit=12):
-    """네이버 모바일 쇼핑 검색 결과의 (상품명, 가격, 상품 링크) 목록.
+    """네이버 모바일 쇼핑 검색 결과의 (상품명, 가격, 상품 링크, 배송비) 목록.
 
-    네이버가 봇 차단(403/418)으로 막으면 몇 번 실패 뒤 이번 실행에서는 더 두드리지 않는다
-    (상품 수백 개를 돌면서 재시도하면 Actions 20분 제한에 걸린다).
+    검색어와 겹치는 글자는 <mark>로 감싸여 있어 상품명 그대로는 찾을 수 없다.
+    그래서 카드 이미지의 alt 속성 위치를 기준으로 그 카드의 가격·링크·배송비를 읽는다.
+    네이버가 봇 차단(403/418)으로 막으면 몇 번 실패 뒤 이번 실행에서는 더 두드리지 않는다.
     """
     if NAVER_STATE["blocked"]:
         return []
@@ -1158,35 +1159,32 @@ def naver_search(query, limit=12):
         return []
     NAVER_STATE["fails"] = 0
     text = r.text
-    names = []
-    for tag in re.findall(r"<img[^>]+pstatic\.net[^>]*>", text):
-        m = re.search(r'alt="([^"]*)"', tag)
-        if m:
-            nm = clean(m.group(1))
-            if nm and nm not in names:
-                names.append(nm)
     pairs = []
     cursor = 0
-    for name in names:
-        idx = -1
-        for ln in (10, 8, 6):
-            idx = text.find(html.escape(name[:ln], quote=False), cursor)
-            if idx < 0:
-                idx = text.find(html.escape(name[:ln], quote=True), cursor)
-            if idx >= 0:
-                break
-        window = text[idx: idx + 3500] if idx >= 0 else ""
-        pr = [int(x.replace(",", "")) for x in
-              re.findall(r'>([\d,]{3,9})</span><span class="[^"]{4,}">원<', window)]
-        if pr:
-            # 링크·가격·배송비는 이 상품 카드 안에서만 읽는다(다음 카드 가격을 끌어오지 않게).
-            bounds = _kr_card_bounds(text, idx)
-            card = text[bounds[0]:bounds[1]] if bounds else text[max(0, idx - 2000): idx + 3500]
-            card_pr = [int(x.replace(",", "")) for x in
-                       re.findall(r'>([\d,]{3,9})</span><span class="[^"]{4,}">원<', card)]
-            pairs.append({"name": name, "price": min(card_pr[:2]) if card_pr else min(pr[:2]),
-                          "url": _kr_card_url(card), "ship": _kr_ship(card)})
-            cursor = max(cursor, idx + 1)
+    for m in re.finditer(r'alt="([^"]*)"', text):
+        raw_alt = m.group(1)
+        if not raw_alt:
+            continue
+        tag_start = text.rfind("<img", max(0, m.start() - 400), m.start())
+        if tag_start < 0 or "pstatic.net" not in text[tag_start:m.start()]:
+            continue
+        name = clean(raw_alt)
+        if not name:
+            continue
+        idx = m.start()
+        if idx < cursor:
+            continue
+        cursor = idx + 1
+        bounds = _kr_card_bounds(text, idx)
+        card = text[bounds[0]:bounds[1]] if bounds else text[idx: idx + 3500]
+        card_pr = [int(x.replace(",", "")) for x in
+                   re.findall(r">(\d[\d,]{2,8})</span><span[^>]*>원<", card)]
+        if not card_pr:
+            continue
+        pairs.append({"name": name, "price": min(card_pr[:2]),
+                      "url": _kr_card_url(card), "ship": _kr_ship(card)})
+        if len(pairs) >= limit:
+            break
     return pairs[:limit]
 
 
