@@ -7,8 +7,15 @@ jp-market/data/latest.json 을 갱신한다. 피클 티켓을 쓰지 않고 GitH
      브랜드·상품명·일본 판매가(엔, 세금 포함)·리뷰 수·평점·이미지·상품 URL.
   2) Amazon.co.jp 브랜드 검색 — 한국 브랜드명으로 검색해 실제 판매 중인 상품과 일본 판매가(엔)·
      이미지·리뷰 수를 읽는다. @cosme가 막혔을 때(또는 랭킹에 없는 상품)를 채우는 두 번째 소스.
-  3) 네이버 모바일 쇼핑 검색 — 같은 상품의 한국 최저가(원).
-  4) open.er-api.com — 엔화→원 환율(무료, 키 없음).
+  3) Qoo10 Japan (www.qoo10.jp) — '한국 코스메' 인기순(ランキング順)과 신착순(SORT_GD_NO)
+     검색 결과. 한국에서 발송(shp_ntn=韓国)하는 상품만 담는다(역직구 경쟁 상품).
+  4) LIPS (lipscosme.com) — 韓国コスメ feature 랭킹(20대·30대)과 최신 발매 상품.
+     브랜드·상품명·참고가(엔)·최신 발매일·리뷰 수·평점·이미지·상품 URL.
+  5) 네이버 모바일 쇼핑 검색 — 같은 상품의 한국 최저가(원).
+  6) open.er-api.com — 엔화→원 환율(무료, 키 없음).
+
+  * Qoo10은 HTTP/1.1 요청을 '접근 제한' 페이지로 돌려보내므로 curl --http2 로 받는다.
+  * LIPS는 브라우저에 가까운 헤더(Referer·Accept-Language·gzip)가 없으면 CloudFront가 403을 준다.
 
 지켜야 할 규칙
   * 일본 목록에는 **한국 브랜드 상품만** 담는다(역직구 대상).
@@ -31,9 +38,11 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 import requests
 
@@ -120,6 +129,16 @@ BRAND_KEYS = {
     "バイオダンス": "바이오던스", "biodance": "바이오던스",
     "ウェイクメイク": "웨이크메이크", "wakemake": "웨이크메이크",
     "ソルファス": "설화수", "sulwhasoo": "설화수",
+    # Qoo10·LIPS에서 자주 보이는 한국 브랜드 (역직구 대상 판별·한국 최저가 검색어용)
+    "dr.melaxin": "닥터멜락신", "melaxin": "닥터멜락신", "no:prob": "노프롭", "noprob": "노프롭",
+    "wellderma": "웰더마", "ウェルダーマ": "웰더마",
+    "reju-all": "닥터리쥬올", "rejuall": "닥터리쥬올", "cen24": "씨엔24",
+    "celimax": "셀리맥스", "haruharu": "하루하루원더", "banila co": "바닐라코", "バニラコ": "바닐라코",
+    "dr.g": "닥터지", "ドクタージー": "닥터지", "primera": "프리메라", "ariul": "아리울", "アリウル": "아리울",
+    "its skin": "잇츠스킨", "イッツスキン": "잇츠스킨", "mixon": "믹순", "ミクスン": "믹순",
+    "insselderm": "인셀덤", "インセルダーム": "인셀덤", "thankyou farmer": "땡큐파머",
+    "juve look": "쥬브룩", "tender garden": "텐더가든", "near:garden": "니어가든", "murav": "뮤라브",
+    "kind step": "카인드스텝", "another face": "어나더페이스", "iope": "아이오페", "アイオペ": "아이오페",
 }
 
 TYPE_KR = [
@@ -152,6 +171,8 @@ DEFAULT_WEIGHT = {
 
 BUNDLE_RE = re.compile(r"(1\s*\+\s*1|[2-9]\s*個|[2-9]\s*개|기획|세트|증정|더블|대용량)")
 COSME_BLOCK_MARKERS = ("アクセス制限", "Access Denied", "noindex,follow")
+# 네이버 조회 상태 (이번 실행에서 계속 실패하면 빠져나가기 위한 것)
+NAVER_STATE = {"fails": 0, "blocked": False}
 
 
 def now_kst() -> str:
@@ -346,7 +367,7 @@ def parse_amazon(page_text, brand_kr, query_label):
     return out
 
 
-def collect_amazon(brands, per_brand=6, verbose=False):
+def collect_amazon(brands, per_brand=6, verbose=False, sort_new=False):
     session, first = amazon_session()
     if first is None or first.status_code != 200:
         return [], "Amazon 접속 실패"
@@ -357,9 +378,12 @@ def collect_amazon(brands, per_brand=6, verbose=False):
         if disabled:
             break
         r = None
+        params = {"k": jp_name}
+        if sort_new:
+            params["s"] = "date-desc-rank"   # 신상(발매일) 순
         for attempt in range(2):
             try:
-                r = session.get("https://www.amazon.co.jp/s", params={"k": jp_name}, timeout=25)
+                r = session.get("https://www.amazon.co.jp/s", params=params, timeout=25)
                 if r.status_code == 200 and len(r.text) > 200000:
                     break
             except Exception:  # noqa: BLE001
@@ -380,11 +404,292 @@ def collect_amazon(brands, per_brand=6, verbose=False):
                 continue
             seen.add(it["id"])
             it["brand_kr"] = kr_name
+            it["pop"] = not sort_new
+            it["new"] = bool(sort_new)
             items.append(it)
         if verbose:
             print(f"  Amazon {jp_name}: {len(cand[:per_brand])}개")
         time.sleep(1.5 + (i % 3))
     return items, ("" if items else "상품 없음")
+
+
+# ---------------------------------------------------------------- Qoo10 Japan (인기 · 신상)
+# Qoo10은 접속 IP 대역을 보고 HTTP/1.1 요청을 'アクセス制限' 안내 페이지(약 5KB)로 돌려보낸다.
+# 같은 주소를 curl --http2 로 받으면 정상 페이지가 온다.
+QOO10_H = {
+    "User-Agent": ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+                   "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "ja-JP,ja;q=0.9",
+    "Referer": "https://m.qoo10.jp/",
+}
+QOO10_BLOCK = ("アクセス制限", "Access Denied")
+QOO10_KEYWORDS = ["韓国コスメ", "韓国 化粧品"]
+
+# LIPS는 브라우저에 가까운 헤더가 없으면 CloudFront가 403으로 막는다.
+LIPS_H = {
+    "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+                   "(KHTML, like Gecko) Version/17.4 Safari/605.1.15"),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "ja-JP,ja;q=0.9",
+    "Referer": "https://www.google.com/",
+    "Accept-Encoding": "gzip, deflate",
+}
+# LIPS 韓国コスメ feature 랭킹 (카테고리 id, 한국어 라벨)
+LIPS_RANKINGS = [
+    ("130", "스킨케어"),
+    ("62", "메이크업"),
+    ("128", "립"),
+    ("79", "베이스메이크업"),
+    ("131", "아이케어"),
+]
+LIPS_AGES = ("2", "3")          # 20代 · 30代
+LIPS_NEW_DAYS = 120               # 최신 발매일이 이 안쪽이면 신상으로 본다
+
+
+def curl_get(url, headers, timeout=25):
+    """HTTP/2로 페이지를 받는다(curl). 실패하면 ("", 0)."""
+    cmd = ["curl", "-sS", "--http2", "--compressed", "--max-time", str(int(timeout)),
+           "-w", "\n__STATUS__%{http_code}"]
+    for k, v in headers.items():
+        cmd += ["-H", f"{k}: {v}"]
+    cmd.append(url)
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout + 10)
+    except Exception:  # noqa: BLE001
+        return "", 0
+    body = r.stdout.decode("utf-8", "replace")
+    status = 0
+    if "__STATUS__" in body:
+        body, _, st = body.rpartition("__STATUS__")
+        try:
+            status = int(st.strip() or 0)
+        except ValueError:
+            status = 0
+    return body, status
+
+
+def text_get(url, headers, timeout=25, tries=2):
+    """requests로 HTML을 받는다. 실패하면 ("", 상태코드)."""
+    last = 0
+    for attempt in range(tries):
+        try:
+            r = requests.get(url, headers=headers, timeout=timeout)
+            if r.status_code == 200:
+                return r.text, 200
+            last = r.status_code
+        except Exception:  # noqa: BLE001
+            last = 0
+        time.sleep(1.5 + attempt * 2)
+    return "", last
+
+
+def parse_qoo10(text, kind):
+    """Qoo10 모바일 검색 결과 <li data_gd_no="..."> 블록을 상품으로 바꿔준다."""
+    out = []
+    for idx, m in enumerate(re.finditer(r'<li data_gd_no="(\d+)"(.*?)</li>', text, re.S), start=1):
+        code, blk = m.group(1), m.group(2)
+        m_title = re.search(r'list_v2_title">([^<]*)<', blk)
+        if not m_title:
+            continue
+        title = clean(m_title.group(1))
+        if len(title) < 6:
+            continue
+        m_brand = re.search(r'common_ui_seller_brand[^"]*">([^<]*)<', blk)
+        brand = clean(m_brand.group(1)) if m_brand else ""
+        brand = re.sub(r"^(公式|正規品)\s*", "", brand).strip()
+        m_url = re.search(r'href="(/gmkt\.inc/Mobile/Goods/goods\.aspx\?goodscode=\d+)[^"]*"', blk)
+        m_price = re.search(r'price_final_value">([\d,]+)<', blk)
+        if not m_price:
+            continue
+        m_orig = re.search(r'price_original_value">([\d,]+)<', blk)
+        m_rate = re.search(r'rate_score">([\d.]+)<', blk)
+        m_rev = re.search(r'rate_count">\(([\d,]+)\)', blk)
+        m_img = re.search(r'gd_src="([^"]+)"', blk)
+        kr_dash = "韓ダッシュ" in blk or "韓国発送" in blk
+        bk = brand_kr_of(brand) or brand_kr_of(title)
+        if not bk:
+            if not kr_dash:
+                continue          # 한국 브랜드도 아니고 한국 발송도 아니면 역직구 대상이 아니다
+            bk = brand or ""
+        if not bk:
+            continue
+        price = int(m_price.group(1).replace(",", ""))
+        url = ("https://m.qoo10.jp" + m_url.group(1)) if m_url else f"https://m.qoo10.jp/gmkt.inc/Mobile/Goods/goods.aspx?goodscode={code}"
+        out.append({
+            "id": f"qoo10-{code}",
+            "src": "qoo10",
+            "brand_jp": brand,
+            "brand_kr": bk,
+            "name": title,
+            "cat": guess_cat(title),
+            "cat_jp": "",
+            "jp_price": price,
+            "price_text": f"{price:,}円",
+            "rank": idx,
+            "score": float(m_rate.group(1)) if m_rate else None,
+            "reviews": int(m_rev.group(1).replace(",", "")) if m_rev else None,
+            "img": html.unescape(m_img.group(1)) if m_img else "",
+            "url": url,
+            "ship_from": "KR" if kr_dash else "",
+            "orig_price": int(m_orig.group(1).replace(",", "")) if m_orig else None,
+            "list": kind,
+        })
+    return out
+
+
+QOO10_AJAX = ("https://m.qoo10.jp/gmkt.inc/Mobile/Search/KeywordSearchAjax.aspx"
+              "?search_type=SRP&page_no={page}&page_size=40&sort_type={sort}"
+              "&partial=on&affiliate_group=0&disp_type=gallery&keyword={kw}")
+QOO10_SORTS = {"pop": "11", "new": "2"}      # 11=Qランキング順, 2=新着順
+QOO10_QUERIES = {"pop": ["韓国コスメ", "韓国化粧品", "韓国スキンケア"],
+                 "new": ["韓国コスメ", "韓国化粧品"]}
+QOO10_PAGES = 1
+
+
+def collect_qoo10(verbose=False):
+    """Qoo10 인기(Qランキング順) + 신상(新着順). 반환: (아이템, 오류 메모)
+
+    PC 사이트(www.qoo10.jp)는 이 IP 대역을 막고(アクセス制限) 모바일(m.qoo10.jp)은 열린다.
+    모바일 검색 결과 목록은 KeywordSearchAjax.aspx 로 받는다.
+    """
+    items, notes = [], []
+    blocked = False
+    for kind, sort in QOO10_SORTS.items():
+        if blocked:
+            break
+        for q in QOO10_QUERIES[kind]:
+            if blocked:
+                break
+            for page in range(1, QOO10_PAGES + 1):
+                url = QOO10_AJAX.format(page=page, sort=sort, kw=quote(q))
+                body, status = curl_get(url, QOO10_H)
+                if status != 200 or not body:
+                    notes.append(f"{q}/{kind}:HTTP {status}")
+                    break
+                if any(mk in body[:4000] for mk in QOO10_BLOCK):
+                    # 잠깐 몰려서 두드리면 '접근 제한'이 들어온다 — 더 두드리지 않고 물러난다.
+                    notes.append(f"{q}/{kind}:접근 제한")
+                    blocked = True
+                    break
+                got = parse_qoo10(body, kind)
+                if verbose:
+                    print(f"  Qoo10 {q} {kind} p{page}: {len(got)}")
+                if not got and page == 1:
+                    notes.append(f"{q}/{kind}:상품 0")
+                items.extend(got)
+                time.sleep(4.0)
+    # 같은 상품이 인기·신상 양쪽에 나오면 한 항목으로 합친다.
+    merged = {}
+    for it in items:
+        cur = merged.get(it["id"])
+        if cur is None:
+            it["_lists"] = [it["list"]]
+            merged[it["id"]] = it
+            continue
+        if it["list"] not in cur["_lists"]:
+            cur["_lists"].append(it["list"])
+        if (it.get("rank") or 99) < (cur.get("rank") or 99):
+            cur["rank"] = it["rank"]
+        if not cur.get("img") and it.get("img"):
+            cur["img"] = it["img"]
+    out = []
+    for it in merged.values():
+        lists = it.pop("_lists")
+        it.pop("list", None)
+        it["pop"] = "pop" in lists
+        it["new"] = "new" in lists
+        out.append(it)
+    return out, "; ".join(notes[:2])
+
+
+def parse_lips_ranking(text, label, age):
+    """LIPS 랭킹 페이지의 상품 카드(ProductListArticle__item)를 상품으로 바꿔준다."""
+    out = []
+    blocks = re.split(r'<li class="ProductListArticle__item"', text)[1:]
+    for idx, blk in enumerate(blocks, start=1):
+        blk = blk.split("</ol>")[0]
+        m_id = re.search(r'^\s*id="(\d+)"', blk)
+        m_url = re.search(r'href="(/products/(\d+))"', blk)
+        m_brand = re.search(r'productTitle-brandName">([^<]*)<', blk)
+        m_name = re.search(r'productTitle-productName">([^<]*)<', blk)
+        if not (m_name and m_url):
+            continue
+        name = clean(m_name.group(1))
+        brand_jp = clean(m_brand.group(1)) if m_brand else ""
+        if len(name) < 4:
+            continue
+        m_rank = re.search(r'rank-num">(\d+)<', blk)
+        m_rate = re.search(r'ratingStar__num">([\d.]+)<', blk)
+        m_rev = re.search(r'ratesCount">\(([\d,]+)\s*件\)', blk)
+        m_price = re.search(r'productInfo-defDesc">([\d,]+)\s*円', blk)
+        m_rel = re.search(r'最新発売日.*?productInfo-defDesc">(\d{4})/(\d{2})/(\d{2})<', blk, re.S)
+        m_img = re.search(r'productImage-thumb[^>]*src="([^"]+)"', blk)
+        bk = brand_kr_of(brand_jp) or brand_kr_of(name)
+        if not bk:
+            continue                     # 한국 브랜드가 아니면 역직구 대상이 아니다
+        out.append({
+            "id": f"lips-{m_url.group(2)}",
+            "src": "lips",
+            "brand_jp": brand_jp,
+            "brand_kr": bk,
+            "name": name,
+            "cat": guess_cat(name),
+            "cat_jp": "",
+            "jp_price": int(m_price.group(1).replace(",", "")) if m_price else None,
+            "price_text": f"{m_price.group(1)}円" if m_price else "",
+            "rank": int(m_rank.group(1)) if m_rank else idx,
+            "score": float(m_rate.group(1)) if m_rate else None,
+            "reviews": int(m_rev.group(1).replace(",", "")) if m_rev else 0,
+            "img": html.unescape(m_img.group(1)) if m_img else "",
+            "url": "https://lipscosme.com" + html.unescape(m_url.group(1)),
+            "release": f"{m_rel.group(1)}-{m_rel.group(2)}-{m_rel.group(3)}" if m_rel else None,
+            "rank_age": age,
+            "rank_cat": label,
+        })
+    return out
+
+
+def collect_lips(verbose=False):
+    """LIPS 韓国コスメ 랭킹(20대·30대). 최신 발매일이 가까우면 신상으로도 표시한다."""
+    items, notes = [], []
+    for cid, label in LIPS_RANKINGS:
+        for age in LIPS_AGES:
+            url = (f"https://lipscosme.com/rankings/{cid}/brand_features/3"
+                   f"?ranking_age_group={age}")
+            body, status = text_get(url, LIPS_H)
+            if status != 200 or not body:
+                notes.append(f"{label}/{age}:HTTP {status}")
+                continue
+            got = parse_lips_ranking(body, label, age)
+            if verbose:
+                print(f"  LIPS {label} {age}0대: {len(got)}")
+            items.extend(got)
+            time.sleep(1.0)
+    cutoff = (datetime.now(KST) - timedelta(days=LIPS_NEW_DAYS)).date()
+    merged = {}
+    for it in items:
+        cur = merged.get(it["id"])
+        if cur is None:
+            merged[it["id"]] = it
+            continue
+        if (it.get("rank") or 99) < (cur.get("rank") or 99):
+            cur["rank"] = it["rank"]
+        if not cur.get("release") and it.get("release"):
+            cur["release"] = it["release"]
+    out = []
+    for it in merged.values():
+        rel = it.get("release")
+        is_new = False
+        if rel:
+            try:
+                is_new = datetime.fromisoformat(rel).date() >= cutoff
+            except ValueError:
+                is_new = False
+        it["pop"] = it.get("rank") is not None
+        it["new"] = is_new
+        out.append(it)
+    return out, "; ".join(notes[:2])
 
 
 # ---------------------------------------------------------------- 네이버 최저가
@@ -598,11 +903,23 @@ def _kr_card_url(card):
 
 
 def naver_search(query, limit=12):
-    """네이버 모바일 쇼핑 검색 결과의 (상품명, 가격, 상품 링크) 목록."""
+    """네이버 모바일 쇼핑 검색 결과의 (상품명, 가격, 상품 링크) 목록.
+
+    네이버가 봇 차단(403/418)으로 막으면 몇 번 실패 뒤 이번 실행에서는 더 두드리지 않는다
+    (상품 수백 개를 돌면서 재시도하면 Actions 20분 제한에 걸린다).
+    """
+    if NAVER_STATE["blocked"]:
+        return []
     r = http_get("https://m.search.naver.com/search.naver", KR_H,
                  params={"where": "m_shop", "query": query}, tries=2, timeout=20)
     if r is None:
+        NAVER_STATE["fails"] += 1
+        if NAVER_STATE["fails"] >= 3:
+            NAVER_STATE["blocked"] = True
+            print("  ! 네이버 쇼핑 차단 — 이번 실행에서는 한국 최저가 조회를 건너뜁니다",
+                  file=sys.stderr)
         return []
+    NAVER_STATE["fails"] = 0
     text = r.text
     names = []
     for tag in re.findall(r"<img[^>]+pstatic\.net[^>]*>", text):
@@ -632,6 +949,17 @@ def naver_search(query, limit=12):
                           "url": _kr_card_url(card)})
             cursor = max(cursor, idx + 1)
     return pairs[:limit]
+
+
+def naver_probe():
+    """네이버 쇼핑이 이 환경에서 열리는지 한 번만 확인한다(상품 수백 개를 두드리기 전에)."""
+    try:
+        r = requests.get("https://m.search.naver.com/search.naver",
+                         params={"where": "m_shop", "query": "아누아"},
+                         headers=KR_H, timeout=8)
+        return r.status_code == 200 and len(r.content) > 30000
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def naver_price(item, max_queries=3):
@@ -666,6 +994,66 @@ def amazon_soldout(url):
         return None
 
 
+# 한국 소싱처 품절 확인 — 직접 판매처(스마트스토어·쿠팡·올리브영) 주소만 본다.
+# 네이버 가격비교(카탈로그) 주소는 상품 페이지가 아니라서 품절을 판단할 수 없다.
+KR_SHOP_HOST_RE = re.compile(
+    r"^https://(?:m\.)?(?:smartstore\.naver\.com|brand\.naver\.com|"
+    r"www\.oliveyoung\.co\.kr|www\.coupang\.com|m\.coupang\.com)/")
+KR_SOLD_MARKS = ('"soldOut":true', "품절", "일시품절", "SOLD OUT", "판매중지")
+
+
+def kr_soldout_check(url):
+    """직접 판매처 페이지에서 품절 여부를 본다. 판단할 수 없으면 None."""
+    if not url or not KR_SHOP_HOST_RE.match(url):
+        return None
+    try:
+        r = requests.get(url, headers=KR_H, timeout=15)
+        if r.status_code != 200 or len(r.text) < 5000:
+            return None
+        t = r.text
+        if any(m in t for m in KR_SOLD_MARKS):
+            return True
+        if "장바구니" in t or "바로구매" in t or "구매하기" in t:
+            return False
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def annotate_kr_change(items, prev_items, started):
+    """직전 수집(latest.json)과 비교해 한국 최저가 변동·품절 흔적을 남긴다.
+
+    찜·감시 탭이 쓰는 값: prev_kr_price · kr_price_diff · kr_price_hist · kr_soldout.
+    """
+    for it in items:
+        old = prev_items.get(it.get("id") or "") or {}
+        prev_kr = old.get("kr_price")
+        cur = it.get("kr_price")
+        if isinstance(prev_kr, (int, float)) and prev_kr:
+            it["prev_kr_price"] = int(prev_kr)
+        if isinstance(cur, (int, float)) and cur and isinstance(prev_kr, (int, float)) and prev_kr:
+            diff = int(cur) - int(prev_kr)
+            it["kr_price_diff"] = diff
+            it["kr_price_changed_at"] = started if diff else old.get("kr_price_changed_at")
+        elif isinstance(cur, (int, float)) and cur:
+            it["kr_price_diff"] = None
+
+        hist = old.get("kr_price_hist")
+        hist = list(hist) if isinstance(hist, list) else []
+        if isinstance(cur, (int, float)) and cur:
+            if not hist or hist[-1].get("p") != int(cur):
+                hist.append({"t": started[:16].replace("T", " "), "p": int(cur)})
+            it["kr_price_hist"] = hist[-8:]
+        elif hist:
+            it["kr_price_hist"] = hist[-8:]
+
+        if "kr_soldout" not in it and old.get("kr_soldout") is not None:
+            it["kr_soldout"] = old["kr_soldout"]
+        if old.get("kr_stock_at") and "kr_stock_at" not in it:
+            it["kr_stock_at"] = old["kr_stock_at"]
+    return items
+
+
 def fx_jpy_krw():
     r = http_get("https://open.er-api.com/v6/latest/JPY", {"User-Agent": "jp-market-research"},
                  tries=2, timeout=15)
@@ -694,10 +1082,16 @@ def main() -> int:
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--no-amazon", action="store_true")
     ap.add_argument("--no-cosme", action="store_true")
-    ap.add_argument("--max-naver", type=int, default=0,
-                    help="한 번에 조회할 상품 수 상한 (0=전부 조회, 기본값)")
+    ap.add_argument("--no-qoo10", action="store_true", help="Qoo10 Japan 수집 건너뛰기")
+    ap.add_argument("--no-lips", action="store_true", help="LIPS 수집 건너뛰기")
+    ap.add_argument("--no-new", action="store_true", help="신상(Amazon 발매일 순) 수집 건너뛰기")
+    ap.add_argument("--skip-naver", action="store_true", help="한국 최저가(네이버) 조회 건너뛰기")
+    ap.add_argument("--max-naver", type=int, default=80,
+                    help="한 번에 조회할 상품 수 상한 (네이버가 몰리면 막히므로 기본 80)")
     ap.add_argument("--no-stock", action="store_true", help="Amazon 품절 확인 건너뛰기")
     ap.add_argument("--max-stock", type=int, default=40, help="품절 확인할 Amazon 상품 수")
+    ap.add_argument("--max-stock-kr", type=int, default=25,
+                    help="한국 소싱처 품절을 확인할 상품 수 (0=확인 안 함)")
     ap.add_argument("--gap", type=float, default=2.2, help="@cosme 요청 간격(초)")
     args = ap.parse_args()
 
@@ -731,33 +1125,63 @@ def main() -> int:
         it["brand_kr"] = bk
         items.append(it)
 
-    # 2) Amazon.co.jp 브랜드 검색
+    # 2) Amazon.co.jp 브랜드 검색 (인기)
     if not args.no_amazon:
         amz, err = collect_amazon(BRANDS, per_brand=8, verbose=args.verbose)
         sources.append({"id": "amazon", "label": "Amazon.co.jp 브랜드 검색",
                         "ok": bool(amz), "total": len(amz), "note": err or "정상"})
         items.extend(amz)
 
-    # 중복 제거 (같은 id)
+    # 2-1) Amazon.co.jp 신상 (발매일 순)
+    if not args.no_amazon and not args.no_new:
+        amz_new, err = collect_amazon(BRANDS, per_brand=4, verbose=args.verbose, sort_new=True)
+        sources.append({"id": "amazon_new", "label": "Amazon.co.jp 신상",
+                        "ok": bool(amz_new), "total": len(amz_new), "note": err or "정상"})
+        items.extend(amz_new)
+
+    # 3) Qoo10 Japan — 인기(ランキング순) · 신착
+    if not args.no_qoo10:
+        q_items, q_err = collect_qoo10(verbose=args.verbose)
+        sources.append({"id": "qoo10", "label": "Qoo10 Japan 인기·신착",
+                        "ok": bool(q_items), "total": len(q_items), "note": q_err or "정상"})
+        items.extend(q_items)
+
+    # 4) LIPS — 韓国コスメ 20·30대 랭킹(최신 발매일이면 신상으로도)
+    if not args.no_lips:
+        l_items, l_err = collect_lips(verbose=args.verbose)
+        sources.append({"id": "lips", "label": "LIPS 韓国コスメ 랭킹",
+                        "ok": bool(l_items), "total": len(l_items), "note": l_err or "정상"})
+        items.extend(l_items)
+
+    # 중복 제거 (같은 id) — 다른 수집원이 같은 상품을 들고 오면 앞의 것을 남긴다.
     dedup = {}
     for it in items:
         dedup.setdefault(it["id"], it)
     items = list(dedup.values())
 
-    # 3) 무게·유형·플래그 채우기
+    # 5) 무게·유형·플래그 채우기
     for it in items:
         it["weight_g"] = estimate_weight(it["name"], it.get("price_text", ""), it["cat"])
         it["type_kr"] = type_keyword(it["name"])
         it["flags"] = ["화장품"] if it["cat"] not in ("이너뷰티", "메이크업 소품") else []
         it["seen"] = started
         it["first"] = prev_items.get(it["id"], {}).get("first", started)
+        it.setdefault("pop", True)
+        it.setdefault("new", False)
 
-    # 4) 네이버 최저가 — 이번 목록의 **모든 상품**을 조회한다(캐시·개수 제한으로 건너뛰지 않는다).
+    # 6) 네이버 최저가 — 이번 목록의 **모든 상품**을 조회한다(캐시·개수 제한으로 건너뛰지 않는다).
+    # 6) 네이버 최저가 — 한국 최저가가 비어 있는 상품 → 오래된 것 순서로 조회한다.
+    #    네이버는 몰아서 두드리면 403으로 막히므로 실행당 상한(--max-naver)까지만 본다.
     naver_ok = tried = 0
-    limit = args.max_naver if (args.max_naver or 0) > 0 else len(items)
-    for it in items:
+    if not args.skip_naver and not NAVER_STATE["blocked"] and not naver_probe():
+        NAVER_STATE["blocked"] = True
+        print("  ! 네이버 쇼핑 접속 차단 — 한국 최저가 조회를 건너뜁니다", file=sys.stderr)
+    order = sorted(range(len(items)), key=lambda i: (1 if items[i].get("kr_price") else 0,
+                                                     items[i].get("kr_at") or ""))
+    for idx in order:
+        it = items[idx]
         old = prev_items.get(it["id"], {})
-        if tried >= limit:
+        if tried >= args.max_naver or NAVER_STATE["blocked"]:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
             it["kr_bundle"] = old.get("kr_bundle")
@@ -784,10 +1208,12 @@ def main() -> int:
             it["kr_at"] = old.get("kr_at")
         time.sleep(0.45)
     sources.append({"id": "naver", "label": "네이버 쇼핑 최저가", "ok": naver_ok > 0,
-                    "matched": naver_ok, "tried": tried, "note": ""})
-    print(f"상품 {len(items)}개 · 한국 최저가 {naver_ok}/{tried}건")
+                    "matched": naver_ok, "tried": tried,
+                    "note": "차단(403/418) — 이전 값 유지" if NAVER_STATE["blocked"] else ""})
+    print(f"상품 {len(items)}개 · 한국 최저가 {naver_ok}/{tried}건"
+          + (" (네이버 차단)" if NAVER_STATE["blocked"] else ""))
 
-    # 5) 이전에만 있던 상품 30일 유지
+    # 7) 이전에만 있던 상품 30일 유지
     cutoff = datetime.now(KST) - timedelta(days=30)
     for iid, old in prev_items.items():
         if iid in dedup:
@@ -809,6 +1235,25 @@ def main() -> int:
     rate, fx_ts = fx_jpy_krw()
     sources.append({"id": "fx", "label": "엔화 환율", "ok": bool(rate),
                     "note": "open.er-api.com"})
+
+    # 한국 최저가 변동·품절 흔적 (찜·감시 탭용)
+    annotate_kr_change(list(dedup.values()), prev_items, started)
+
+    # 한국 소싱처 품절 — 직접 판매처 주소만, 개수 제한
+    if not args.no_stock and args.max_stock_kr > 0:
+        checked = 0
+        for it in dedup.values():
+            if checked >= args.max_stock_kr:
+                break
+            url = it.get("kr_url") or ""
+            if not KR_SHOP_HOST_RE.match(url) or not it.get("kr_price"):
+                continue
+            flag = kr_soldout_check(url)
+            if flag is not None:
+                it["kr_soldout"] = flag
+                it["kr_stock_at"] = started
+                checked += 1
+                time.sleep(0.8)
 
     # 일본 품절 표시 — Amazon 상품은 상품 페이지의 재고 안내로 확인한다(느리므로 개수 제한).
     if not args.no_stock:
@@ -833,9 +1278,12 @@ def main() -> int:
                 it.pop("kr_excluded", None)
 
     def sort_key(x):
+        order = {"cosme": 0, "lips": 1, "qoo10": 2, "amazon": 3}
         if x.get("src") == "cosme":
             return (0, x.get("rank") or 99)
-        return (1, -(x.get("reviews") or 0))
+        if x.get("src") in ("lips", "qoo10"):
+            return (order.get(x.get("src"), 4), x.get("rank") or 99)
+        return (3, -(x.get("reviews") or 0))
 
     final_items = sorted(dedup.values(), key=sort_key)
 
