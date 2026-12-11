@@ -1650,14 +1650,25 @@ def annotate_kr_change(items, prev_items, started):
     return items
 
 
-def fx_jpy_krw():
+def fx_jpy_krw(prev_fx=None):
+    """환율은 24시간에 한 번만 새로 받는다(같은 주기 유지 · 호출 절약)."""
+    prev_fx = prev_fx or {}
+    try:
+        if prev_fx.get("jpy_krw") and prev_fx.get("fetched_at"):
+            ts = datetime.fromisoformat(str(prev_fx["fetched_at"]))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=KST)
+            if (datetime.now(KST) - ts).total_seconds() < 24 * 3600:
+                return float(prev_fx["jpy_krw"]), str(prev_fx["fetched_at"])
+    except Exception:  # noqa: BLE001
+        pass
     r = http_get("https://open.er-api.com/v6/latest/JPY", {"User-Agent": "jp-market-research"},
                  tries=2, timeout=15)
     if r is None:
         return None, ""
     try:
         d = r.json()
-        return float(d["rates"]["KRW"]), d.get("time_last_update_utc", "")
+        return float(d["rates"]["KRW"]), now_kst()
     except Exception:  # noqa: BLE001
         return None, ""
 
@@ -1844,7 +1855,7 @@ def main() -> int:
         if it.get("kr_name") is not None and isinstance(it.get("kr_name"), int):
             it["kr_name"] = None
 
-    rate, fx_ts = fx_jpy_krw()
+    rate, fx_ts = fx_jpy_krw(prev.get("fx"))
     sources.append({"id": "fx", "label": "엔화 환율", "ok": bool(rate),
                     "note": "open.er-api.com"})
 
