@@ -756,11 +756,49 @@ def jp_type_of(it):
     return CAT_JP.get(it.get("cat") or "", "")
 
 
+GENERIC_JP = {"セット", "ギフト", "サンプル", "ミニ", "限定", "新作", "公式", "正規品",
+              "韓国", "日本", "国内", "送料無料", "ポイント", "セール", "クーポン",
+              "お試し", "大容量", "企画", "特別", "モデル", "カラー", "サイズ",
+              "本体", "単品", "무료", "数量限定", "在庫"}
+
+
+def jp_line_of(it):
+    """상품명에서 그 제품만 가리키는 고유어(라인명)를 고른다 — 브랜드·유형어·수식어는 뺀다.
+
+    예: "[CLIO] クリオ キルカバーファンウェアクッション" → "キルカバーファンウェア"
+    같은 브랜드라도 제품마다 다른 말로 검색되므로 검색 수요를 상품 단위로 가른다.
+    """
+    name = it.get("name") or ""
+    brand = jp_brand_of(it) or ""
+    typ = jp_type_of(it) or ""
+    best = ""
+    for raw in re.findall(r"[ァ-ヴー][ァ-ヴー一-龥ー・]+", name):
+        tok = raw
+        if typ and typ in tok and len(tok) > len(typ):
+            tok = tok.replace(typ, "")
+        tok = tok.strip("・ー")
+        if brand:
+            tok = tok.replace(brand, "").strip("・ー")
+        if len(tok) < 3 or tok == typ or (brand and tok in brand) or (typ and tok in typ):
+            continue
+        if tok in GENERIC_JP:
+            continue
+        if len(tok) > len(best):
+            best = tok
+    return best
+
+
 def buzz_query(it):
-    """실시간 검색에 넣을 검색어 — (브랜드+유형, 브랜드만)."""
+    """실시간 검색에 넣을 검색어 — (브랜드+제품 고유어, 브랜드만).
+
+    제품 고유어가 없으면 브랜드+유형어, 그것도 없으면 브랜드만 쓴다.
+    """
     brand = jp_brand_of(it)
     if not brand:
         return "", ""
+    line = jp_line_of(it)
+    if line:
+        return f"{brand} {line}", brand
     typ = jp_type_of(it)
     return (f"{brand} {typ}".strip() if typ else brand), brand
 
@@ -870,6 +908,26 @@ def suggest_strength(suggestions, typ):
     return 0.0
 
 
+def suggest_demand(suggestions, query):
+    """그 검색어 자체를 일본 포털이 자동완성으로 돌려주는가 → 0~1 (검색 수요).
+
+    구글 재팬이 아무것도 못 돌려주면 "아무도 그렇게 검색하지 않는다"는 뜻이고,
+    검색어 그대로나 확장 검색어를 돌려주면 그 말로 찾는 사람이 있다는 뜻이다.
+    """
+    if not suggestions or not query:
+        return 0.0
+    best = 0.0
+    for i, s in enumerate(suggestions):
+        s = (s or "").strip()
+        if not s:
+            continue
+        if s == query:
+            return 1.0
+        if query in s:
+            best = max(best, max(0.5, 0.9 - min(i, 8) * 0.05))
+    return best or 0.6
+
+
 def buzz_score(x=0, likes=0, sug=0.0, insta=0.0, trend=0, web=0):
     """현지 화제성 0~100 — X 게시물 수·좋아요, Google 자동완성, 인스타그램 색인 순위, 트렌드·기사.
 
@@ -933,6 +991,8 @@ def item_buzz(it, rec, used, sug=None, market_sug=None, insta=None,
     sug_v = suggest_strength((sug or {}).get(brand) or [], typ) if typ else 0.0
     if typ:
         sug_v = max(sug_v, suggest_strength(market_sug or [], typ) * 0.6)
+    # 상품 검색어(브랜드+유형) 자체가 일본 포털 자동완성에 잡히는지 — 그 상품의 검색 수요
+    sug_v = max(sug_v, suggest_demand((sug or {}).get(used or _q), used or _q))
     insta_raw, insta_rel = (insta or {}).get(brand, (0, 0.0))
     trend_hit = 1 if (brand and brand in (trend_txt or "")) else 0
     web_hits = ((web_txt or "").count(brand) if brand else 0)
@@ -958,28 +1018,51 @@ def item_buzz(it, rec, used, sug=None, market_sug=None, insta=None,
     return out
 
 
-def collect_buzz(items, sources, max_queries=BUZZ_MAX, gap=BUZZ_GAP, verbose=False):
-    """상품마다 현지 버즈 점수를 붙이고 sources 에 수집원 상태를 남긴다."""
+BUZZ_FIELDS = ("bz", "bx", "bl", "bi", "bg", "bt", "bw", "bq", "buzz_at")
+SUGGEST_MAX = 60      # Google 자동완성을 물어볼 검색어 상한(건당 0.4초)
+
+
+def _buzz_age_hours(prev):
+    """직전에 버즈 점수를 매긴 지 몇 시간 지났는지(모르면 아주 오래된 것으로 본다)."""
+    try:
+        at = datetime.fromisoformat(prev.get("buzz_at"))
+        now = datetime.fromisoformat(now_kst())
+        return (now - at).total_seconds() / 3600
+    except Exception:  # noqa: BLE001
+        return 10 ** 6
+
+
+def collect_buzz(items, sources, max_queries=BUZZ_MAX, gap=BUZZ_GAP, verbose=False,
+                 prev_items=None, started=None):
+    """상품마다 현지 버즈 점수를 붙이고 sources 에 수집원 상태를 남긴다.
+
+    일본 포털에서 그 **상품 검색어**(브랜드+제품 종류)가 얼마나 검색되는지로 매긴다.
+    실행당 조회 상한이 있어 한 번에 전 상품을 못 보므로, 아직 점수가 없는 상품 →
+    오래전에 본 상품 순으로 돌리고(회전), 이번에 못 본 상품은 직전 점수를 그대로 쓴다.
+    """
+    prev_items = prev_items or {}
     order = {"cosme": 0, "lips": 1, "qoo10": 2, "amazon": 3}
-    cands = sorted(items, key=lambda x: (order.get(x.get("src"), 4),
-                                         x.get("rank") or 99, -(x.get("reviews") or 0)))
-    brand_q, type_q, seen, brand_n = [], [], set(), {}
-    for it in cands:
+    cands = []
+    for it in items:
         q, brand = buzz_query(it)
         if not brand:
             continue
+        prev = prev_items.get(it.get("id")) or {}
+        # 점수가 없거나, 예전에 다른(브랜드 단위) 검색어로 매긴 점수면 새 기준으로 다시 잰다.
+        never = 0 if (not prev.get("bz") or (q and prev.get("bq") != q)) else 1
+        cands.append((never, -_buzz_age_hours(prev), order.get(it.get("src"), 4),
+                      it.get("rank") or 99, it, q, brand))
+    cands.sort(key=lambda c: (c[0], c[1], c[2], c[3]))
+
+    queries, seen_q, brand_n, brand_q = [], set(), {}, []
+    for _never, _age, _src, _rank, _it, q, brand in cands:
         brand_n[brand] = brand_n.get(brand, 0) + 1
-        if brand not in seen:
-            seen.add(brand)
+        if brand_n[brand] == 1:
             brand_q.append(brand)
-        if q and q != brand and q not in seen:
-            seen.add(q)
-            type_q.append(q)
-    # 유형 검색어(브랜드+세럼 등)를 먼저 — 같은 브랜드 안에서도 무엇이 화제인지 갈린다.
-    # 브랜드만 검색한 값은 유형 검색어가 상한에 잘렸을 때의 대체값으로 쓴다.
-    brand_q.sort(key=lambda b: -brand_n.get(b, 0))
-    brand_budget = min(len(brand_q), max(10, max_queries // 6))
-    queries = (BUZZ_MARKET + type_q + brand_q[:brand_budget])[:max_queries]
+        if q and q not in seen_q and len(queries) < max_queries:
+            seen_q.add(q)
+            queries.append(q)
+    queries = (BUZZ_MARKET + [q for q in queries if q not in BUZZ_MARKET])[:max_queries]
 
     rt, rt_err = collect_yahoo_realtime(queries, gap=gap, verbose=verbose)
     x_hits = sum(1 for v in rt.values() if v.get("n"))
@@ -987,8 +1070,12 @@ def collect_buzz(items, sources, max_queries=BUZZ_MAX, gap=BUZZ_GAP, verbose=Fal
                     "ok": bool(rt), "total": x_hits, "queries": len(queries),
                     "note": rt_err or "정상"})
 
-    brands = [b for b in brand_q][:40]
-    sug, sug_err = collect_google_suggest(brands + BUZZ_MARKET, gap=0.4, verbose=verbose)
+    # 자동완성은 상품 검색어 자체를 물어본다 — 그 말로 일본에서 검색하는 사람이 있는지가 수요다.
+    sug_targets = []
+    for q in (queries[:SUGGEST_MAX] + brand_q[:20] + BUZZ_MARKET):
+        if q and q not in sug_targets:
+            sug_targets.append(q)
+    sug, sug_err = collect_google_suggest(sug_targets, gap=0.4, verbose=verbose)
     sources.append({"id": "google", "label": "Google Japan 자동완성",
                     "ok": bool(sug), "total": len(sug), "note": sug_err or "정상"})
 
@@ -1026,7 +1113,7 @@ def collect_buzz(items, sources, max_queries=BUZZ_MAX, gap=BUZZ_GAP, verbose=Fal
         rec = rt.get(q)
         used = q
         if rec is None and brand:
-            rec = rt.get(brand)      # 유형 검색어가 상한에 잘렸으면 브랜드 단위로
+            rec = rt.get(brand)      # 그 상품 검색어를 이번에 못 물어봤으면 브랜드 단위로
             used = brand
         if not rec:
             continue
@@ -1035,13 +1122,27 @@ def collect_buzz(items, sources, max_queries=BUZZ_MAX, gap=BUZZ_GAP, verbose=Fal
         if got:
             it.update(got)
 
+    # 이번 실행에 못 본 상품은 직전 점수를 그대로 이어 쓴다(사라지지 않게).
+    refreshed_at = started or now_kst()
+    carried = 0
+    for it in items:
+        if it.get("bz"):
+            it["buzz_at"] = refreshed_at
+            continue
+        prev = prev_items.get(it.get("id")) or {}
+        for f in BUZZ_FIELDS:
+            if it.get(f) is None and prev.get(f) is not None:
+                it[f] = prev[f]
+                carried += 1
 
     buzz_items = [it for it in items if it.get("bz")]
     print(f"현지 버즈: {len(buzz_items)}/{len(items)}개 상품에 점수 · "
-          f"X 검색어 {len(rt)}/{len(queries)}건 응답 · Google 자동완성 {len(sug)}건")
+          f"이번 실행 새로 잰 검색어 {len(rt)}/{len(queries)}건 · Google 자동완성 {len(sug)}건")
     return {"scored": len(buzz_items),
+            "queries": len(queries),
             "market": [{"q": q, "n": (rt.get(q) or {}).get("n") or 0} for q in BUZZ_MARKET],
             "trends": trends[:8]}
+
 
 
 # ---------------------------------------------------------------- 네이버 최저가
@@ -1783,7 +1884,8 @@ def main() -> int:
     buzz_info = {}
     if not args.no_buzz:
         try:
-            buzz_info = collect_buzz(items, sources, max_queries=args.max_buzz, verbose=args.verbose)
+            buzz_info = collect_buzz(items, sources, max_queries=args.max_buzz, verbose=args.verbose,
+                                     prev_items=prev_items, started=started)
         except Exception as exc:  # noqa: BLE001  — 버즈가 실패해도 목록 수집은 계속한다
             print(f"  ! 현지 버즈 수집 실패: {type(exc).__name__}", file=sys.stderr)
             sources.append({"id": "x", "label": "X 버즈(Yahoo! JAPAN 실시간 검색)",
