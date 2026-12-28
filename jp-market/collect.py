@@ -1685,6 +1685,9 @@ JP_KR_TOKENS = [
     ("ノーセバム", "노세범"), ("ピュア", "퓨어"), ("ディープ", "딥"), ("デイリー", "데일리"),
     ("セット", "세트"), ("ミニ", "미니"), ("リフィル", "리필"), ("エイジング", "에이징"),
     ("ダブル", "더블"), ("トリプル", "트리플"), ("スムース", "스무스"), ("リップケア", "립케어"),
+    ("オードパルファム", "오드퍼퓸"), ("オードパルファン", "오드퍼퓸"), ("パルファム", "퍼퓸"),
+    ("ヘアセラム", "헤어세럼"), ("ヘアミスト", "헤어미스트"), ("ヘアオイル", "헤어오일"),
+    ("ハンドクリーム", "핸드크림"), ("シルキーステイ", "실키스테이"), ("ロングウェア", "롱웨어"),
 ]
 JP_STOP_LATIN = {"the", "and", "for", "with", "spf", "pa", "ml", "new", "set", "plus"}
 BRAND_ALIASES = {
@@ -2183,7 +2186,12 @@ def naver_probe():
 
 def naver_price(item, max_queries=4):
     """상품의 한국 최저가를 찾는다 → (이름, 가격, 묶음여부, 검색어, 링크, 배송비)."""
-    for q in kr_queries(item)[:max_queries]:
+    qs = kr_queries(item)[:max_queries]
+    if item.get("src") in ("oyjp", "dutyfree"):
+        # 브랜드 이름만 남은 검색어는 엉뚱한 상품이 잡히기 쉬워 쓰지 않는다(못 찾으면 미확인으로 숨김).
+        brand = (item.get("brand_kr") or "").strip()
+        qs = [q for q in qs if q.strip() != brand]
+    for q in qs:
         got = pick_kr(item, naver_search(q))
         if got:
             return got[0], got[1], got[2], q, got[3], got[4]
