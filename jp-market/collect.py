@@ -19,6 +19,15 @@ jp-market/data/latest.json 을 갱신한다. 피클 티켓을 쓰지 않고 GitH
      * 인기 리스트 정렬은 (출처, 버즈 20점 묶음, 랭킹) — 현지에서 화제인 상품이 상위로 온다.
      * X(트위터) 직접(x.com·api.x.com)은 로그인 리다이렉트·403, Instagram 해시태그면은 로그인 월,
        Yahoo!ショッピング 랭킹/검색(/ranking/, /search)은 HTTP 500 — 이 셋은 쓰지 않는다.
+  8) 올리브영 Japan (global.oliveyoung.com) — 배송 국가를 일본(110)으로 둔 'Top Orders'
+     베스트셀러(일본 고객이 많이 산 순). 명동타운점 등 올리브영 매장이 일본 관광객의 핵심
+     화장품 매장이라 '명동 화장품 매장 일본인 판매 우수 아이템'으로 쓴다. 한국 사이트는 403 차단.
+  9) 한국 면세점 Japan — 롯데면세점(jpn.lottedfs.com) 주간 베스트셀러 4개 카테고리(60개씩),
+     신라면세점(www.shilladfs.com/estore/kr/ja) 베스트 상품(판매·찜·리뷰). 한국 브랜드만 남긴다.
+     면세점 가격은 달러(≈엔)라 일본 판매가(jp_price)는 Qoo10 Japan 검색에서 같은 상품·용량의
+     가격을 찾아 [8)·9) 공통으로] 채우고, 못 찾은 상품은 뺀다(미확인 숨김).
+  10) 실행 시간 예산 --budget(기본 960초=16분) — 워크플로 20분 제한 전에 남는 단계를 접거나
+     줄인다. Amazon 이 연속으로 결과 0(로봇 페이지)이면 그 실행의 Amazon 수집을 접는다.
 
   * Qoo10은 HTTP/1.1 요청을 '접근 제한' 페이지로 돌려보내므로 curl --http2 로 받는다.
   * LIPS는 브라우저에 가까운 헤더(Referer·Accept-Language·gzip)가 없으면 CloudFront가 403을 준다.
@@ -136,6 +145,17 @@ BRAND_KEYS = {
     "バイオダンス": "바이오던스", "biodance": "바이오던스",
     "ウェイクメイク": "웨이크메이크", "wakemake": "웨이크메이크",
     "ソルファス": "설화수", "sulwhasoo": "설화수",
+    # 올리브영(일본 배송)·면세점 일본어 사이트에서 보이는 한국 브랜드
+    "ヘラ": "헤라", "hera": "헤라", "ノンフィクション": "논픽션", "nonfiction": "논픽션",
+    "aestura": "에스트라", "エストラ": "에스트라", "リジュラン": "리쥬란", "rejuran": "리쥬란",
+    "lgプラエル": "LG프라엘", "lg pral": "LG프라엘", "プラエル": "LG프라엘", "lg pra.l": "LG프라엘",
+    "ヨンジャク": "연작", "yunjac": "연작", "エルツティン": "아르즈틴", "arztin": "아르즈틴",
+    "メディヒール": "메디힐", "mediheal": "메디힐", "ジョンセンムル": "정샘물",
+    "デュイセル": "듀이셀", "dewycel": "듀이셀", "ザ・セム": "더샘", "sw19": "SW19",
+    "スキンフード": "스킨푸드", "skinfood": "스킨푸드", "ホリカホリカ": "홀리카홀리카",
+    "holika holika": "홀리카홀리카", "ダルバ": "달바", "d'alba": "달바",
+    "イリユン": "일리윤", "illiyoon": "일리윤", "ラクトフィット": "락토핏", "lactofit": "락토핏",
+    "セリマックス": "셀리맥스", "ドクターエルシア": "닥터엘시아", "dr.althea": "닥터엘시아",
     # Qoo10·LIPS에서 자주 보이는 한국 브랜드 (역직구 대상 판별·한국 최저가 검색어용)
     "dr.melaxin": "닥터멜락신", "melaxin": "닥터멜락신", "no:prob": "노프롭", "noprob": "노프롭",
     "wellderma": "웰더마", "ウェルダーマ": "웰더마",
@@ -184,6 +204,17 @@ NAVER_STATE = {"fails": 0, "blocked": False}
 
 def now_kst() -> str:
     return datetime.now(KST).strftime("%Y-%m-%dT%H:%M:%S+09:00")
+
+
+# ---------------------------------------------------------------- 실행 시간 예산
+# 워크플로 timeout-minutes: 20 안에 반드시 끝나도록, 시작 시각 기준 예산(_DEADLINE)을 두고
+# 남는 시간이 적으면 뒤쪽 단계(Amazon·버즈·네이버·품절 확인)를 접거나 줄인다.
+_DEADLINE = None
+
+
+def time_left() -> float:
+    """예산이 끝날 때까지 남은 초(예산이 없으면 아주 큰 값)."""
+    return (_DEADLINE - time.time()) if _DEADLINE else 10 ** 9
 
 
 def http_get(url, headers, params=None, tries=2, timeout=25, session=None):
@@ -381,8 +412,12 @@ def collect_amazon(brands, per_brand=6, verbose=False, sort_new=False):
     if "i18n-prefs" not in session.cookies:
         session.cookies.set("i18n-prefs", "JPY", domain=".amazon.co.jp")
     items, disabled, seen = [], False, set()
+    zero_streak = 0
+    # Amazon은 이 IP에 결과 0개인 페이지(로봇 안내)를 주는 때가 있다 — 그때는 시간만 갉아먹으므로
+    # 연속으로 비면 이번 실행의 Amazon 수집을 접는다(인기 검색 3연속 · 신상 8연속).
+    zero_limit = 8 if sort_new else 3
     for i, (jp_name, kr_name) in enumerate(brands):
-        if disabled:
+        if disabled or time_left() < (690 if sort_new else 780):
             break
         r = None
         params = {"k": jp_name}
@@ -397,6 +432,10 @@ def collect_amazon(brands, per_brand=6, verbose=False, sort_new=False):
                 r = None
             time.sleep(3 + attempt * 3)
         if r is None or r.status_code != 200:
+            zero_streak += 1
+            if zero_streak >= zero_limit:
+                print(f"  ! Amazon {zero_streak}연속 실패/결과 0 — 이번 실행의 Amazon 수집을 접습니다", file=sys.stderr)
+                break
             continue
         low = r.text.lower()
         if "api-services-support@amazon.com" in low or "ロボットではない" in low:
@@ -406,6 +445,7 @@ def collect_amazon(brands, per_brand=6, verbose=False, sort_new=False):
         parsed = parse_amazon(r.text, kr_name, jp_name)
         cand = [it for it in parsed
                 if brand_kr_of(it["name"]) == kr_name or jp_name.lower() in it["name"].lower()]
+        added = 0
         for it in cand[:per_brand]:
             if it["id"] in seen or not it["jp_price"]:
                 continue
@@ -414,8 +454,13 @@ def collect_amazon(brands, per_brand=6, verbose=False, sort_new=False):
             it["pop"] = not sort_new
             it["new"] = bool(sort_new)
             items.append(it)
+            added += 1
         if verbose:
             print(f"  Amazon {jp_name}: {len(cand[:per_brand])}개")
+        zero_streak = 0 if added else zero_streak + 1
+        if zero_streak >= zero_limit:
+            print(f"  ! Amazon {zero_streak}연속 결과 0 — 이번 실행의 Amazon 수집을 접습니다", file=sys.stderr)
+            break
         time.sleep(1.5 + (i % 3))
     return items, ("" if items else "상품 없음")
 
@@ -697,6 +742,473 @@ def collect_lips(verbose=False):
         it["new"] = is_new
         out.append(it)
     return out, "; ".join(notes[:2])
+
+
+# ---------------------------------------------------------------- ① 올리브영 Japan (명동 화장품 매장·일본 고객 베스트)
+# 올리브영 글로벌몰은 배송 국가를 일본(코드 110)·통화 JPY·일본어로 바꾸면 "Top Orders"
+# (일본 고객이 많이 산 순) 베스트셀러를 보여준다. 명동타운점을 비롯한 올리브영 매장은
+# 일본 관광객이 가장 많이 찾는 화장품 매장이라 이 목록을 '명동 화장품 매장 일본인 판매
+# 우수 아이템'으로 쓴다. 한국 사이트(oliveyoung.co.kr)는 서버 IP를 403으로 막고 매장별
+# 판매순위를 공개하지 않는다. 올리브영 글로벌몰의 일본 배송 표시 가격(USD 가격을 페이지의
+# 환율로 엔 환산)을 일본 판매가(jp_price)로 쓴다.
+OY_BASE = "https://global.oliveyoung.com"
+OY_BEST_URL = OY_BASE + "/display/page/best-seller"
+OY_ORDER_URL = OY_BASE + "/display/product/best-seller/order-best"
+OY_CDN = "https://cdn-image.oliveyoung.com/"
+OY_JP_DLV = "110"            # 배송 국가 코드: JAPAN
+OY_FOREIGN_BRANDS = {"ジオーディナリー", "ユーセリン", "the ordinary", "eucerin"}   # 올리브영 목록에 섞여 오는 비한국 브랜드
+# 한국 브랜드명 → Qoo10 Japan 검색에서 브랜드를 찾을 때 쓰는 일본어·영어 표기
+JP_BRAND_ALIASES = {
+    "오히어": ["ohir"], "구달": ["グーダル", "goodal"], "쏘내추럴": ["ソーナチュラル", "so natural"],
+    "로지킴": ["losy kim"], "투에이엔": ["2an"], "바이오힐보": ["バイオヒールボ", "bioheal boh", "bioheal"],
+    "피카소": ["picasso", "ピカソ"], "비비랩": ["ビービーラボ", "bb lab"], "오브먼트": ["ovment"],
+    "코스노리": ["cosnori", "コスノリ"], "올리오": ["ollio"], "오아드": ["oiad"],
+    "센텔리안24": ["センテリアン24", "centellian24"], "코링코": ["coringco"], "지노마스터": ["gyno master"],
+    "릴리바이레드": ["リリーバイレッド", "lilybyred"], "넘버즈인": ["ナンバーズイン", "numbuzin"],
+    "뮤드": ["mude"], "밀크터치": ["milktouch"], "에이프릴스킨": ["エイプリルスキン", "aprilskin"],
+    "비욘드": ["ビヨンド", "beyond"], "비플레인": ["ビープレーン", "beplain"], "바이오던스": ["biodance"],
+    "아렌시아": ["arencia"], "가히": ["kahi", "カヒ"], "프레시안": ["freshian"], "리쥬덱스": ["rejudex"],
+    "아헤브": ["aheb"], "컬러그램": ["カラーグラム", "colorgram"], "휩드": ["whipped"],
+    "아로마티카": ["アロマティカ", "aromatica"], "메디힐": ["メディヒール", "mediheal"],
+    "아누아": ["アヌア", "anua"], "토리든": ["トリデン", "torriden"], "홀리카홀리카": ["ホリカホリカ", "holika"],
+    "메디큐브": ["メディキューブ", "medicube", "age-r", "エージーアール"], "스킨푸드": ["スキンフード", "skinfood"],
+    "달바": ["ダルバ", "d'alba"], "웨이크메이크": ["ウェイクメイク", "wakemake"], "셀리맥스": ["セリマックス", "celimax"],
+    "라운드랩": ["ラウンドラボ", "round lab"], "스킨1004": ["スキン1004", "skin1004"], "롬앤": ["ロムアンド", "rom&nd", "romand"],
+    "클리오": ["クリオ", "clio"], "연작": ["ヨンジャク", "yunjac"], "정샘물": ["ジョンセンムル", "jungsaemmool"],
+    "헤라": ["ヘラ", "hera"], "리쥬란": ["リジュラン", "rejuran"], "일리윤": ["イリユン", "illiyoon"],
+    "락토핏": ["ラクトフィット", "lactofit"], "에뛰드": ["エチュード", "etude"], "코스알엑스": ["コスアールエックス", "cosrx"],
+    "페리페라": ["ペリペラ", "peripera"], "닥터엘시아": ["ドクターエルシア", "dr.althea", "dr. althea"],
+    "설화수": ["ソルファス", "sulwhasoo"], "에스트라": ["aestura", "エストラ"], "바닐라코": ["バニラコ", "banila co"],
+    "논픽션": ["ノンフィクション", "nonfiction"], "SW19": ["sw19"], "더샘": ["ザ・セム", "ザセム", "the saem"],
+    "LG프라엘": ["lgプラエル", "プラエル", "lg pral", "lg pra.l"], "아르즈틴": ["エルツティン", "arztin"],
+    "듀이셀": ["デュイセル", "dewycel"],
+}
+OY_EXTRA_CATS = [
+    ("픽서·미스트", ("フィクサー", "セッティング", "ミスト")),
+    ("클렌저", ("クレンザー", "フォーム", "洗顔")),
+    ("클렌징", ("クレンジング",)),
+    ("토너·스킨", ("パッド", "トナー")),
+    ("세럼·앰플", ("ブースター", "エフェクター", "エマルジョン", "レチナール", "アンプル", "美容液", "セラム")),
+    ("로션·에멀전", ("ローション",)),
+    ("아이브로우", ("ブロウ", "アイブロウ")),
+    ("마스카라", ("アイラッシュ", "カーリング")),
+    ("립", ("グレーズ", "グロス", "リップ", "ティント", "バーム")),
+    ("메이크업 소품", ("ブラシ", "スパチュラ", "퍼프")),
+    ("바디케어", ("ボディ", "フェミニン", "ハンドクリーム")),
+    ("선케어", ("サンスクリーン", "サンクリーム")),
+    ("이너뷰티", ("乳酸菌", "グルタチオン", "コラーゲン", "ラクトフィット", "lactofit", "サプリ")),
+]
+
+
+def oy_jp_cat(name):
+    """올리브영 상품명의 카테고리 — 기존 guess_cat 가 못 잡는 유형만 보완하고, 화장품이 아니면 '기타'."""
+    low = (name or "").lower()
+    # 브러시·스파출라·퍼프는 이름에 ファンデ 등이 섞여도 먼저 소품으로 본다(브러시가 파운데이션으로 잡히지 않게).
+    if any(k in low for k in ("ブラシ", "スパチュラ", "퍼프")):
+        return "메이크업 소품"
+    if any(k in low for k in ("アイラッシュ", "つけまつげ", "カーリングスティック")):
+        return "마스카라"
+    cat = guess_cat(name)
+    if cat != "기타":
+        return cat
+    for cat2, keys in OY_EXTRA_CATS:
+        if any(k.lower() in low for k in keys):
+            return cat2
+    return "기타"
+
+
+def collect_oyjp(verbose=False):
+    """① 올리브영 글로벌몰 일본 배송 'Top Orders' 베스트셀러. 반환: (상품, 비고)"""
+    notes = []
+    s = requests.Session()
+    H = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+         "Accept-Language": "ja-JP,ja;q=0.9,en;q=0.8"}
+    try:
+        r = s.get(OY_BEST_URL, headers=H, timeout=20)
+        if r.status_code != 200:
+            return [], f"페이지 HTTP {r.status_code}"
+        for k, v in (("dlvCntry", OY_JP_DLV), ("currency", "JPY"), ("lang", "jp"), ("curLang", "jp")):
+            s.cookies.set(k, v, domain="global.oliveyoung.com", path="/")
+        r = s.get(OY_BEST_URL, headers=H, timeout=20)
+        if r.status_code != 200:
+            return [], f"페이지(일본) HTTP {r.status_code}"
+        text = r.text
+        head = text[:4000]
+        if "Access restricted" in head or "Access Denied" in head:
+            return [], "접근 제한"
+        vals = {}
+        for hid in ("acesCntryCode", "previewDate", "encKey", "encText", "accParam",
+                    "dispPageTypeCode", "langCode", "dispPageNo", "mrgnCntry", "dlvCntryCode"):
+            m = re.search(r'<input[^>]*id="%s"[^>]*value="([^"]*)"' % hid, text)
+            vals[hid] = m.group(1) if m else ""
+        m = re.search(r"var curAmt = '([\d.]+)'", text)
+        cur_amt = float(m.group(1)) if m else 146.0
+        m = re.search(r"var curRate = '([\d.]+)'", text)
+        cur_rate = float(m.group(1)) if m else 1.0
+        usd_jpy = (cur_amt / cur_rate) if cur_rate else 146.0
+        params = {"ctgrNo": "", "acesCntryCode": vals["acesCntryCode"], "previewDate": vals["previewDate"],
+                  "encKey": vals["encKey"], "encText": vals["encText"], "accParam": vals["accParam"],
+                  "dispPageTypeCode": vals["dispPageTypeCode"], "langCode": vals["langCode"],
+                  "dispPageNo": vals["dispPageNo"], "mrgnCntryCode": vals["mrgnCntry"],
+                  "dlvCntryCode": vals["dlvCntryCode"], "isGlobal": "false", "showSoldoutProduct": "true"}
+        H2 = {"User-Agent": UA, "Accept": "application/json, text/plain, */*",
+              "Accept-Language": "ja-JP,ja;q=0.9", "Referer": OY_BEST_URL, "X-Requested-With": "XMLHttpRequest"}
+        rr = s.get(OY_ORDER_URL, headers=H2, params=params, timeout=25)
+        if rr.status_code != 200:
+            return [], f"API HTTP {rr.status_code}"
+        try:
+            rows = rr.json()
+        except Exception:  # noqa: BLE001
+            return [], "API 해석 실패"
+        if not isinstance(rows, list):
+            return [], "API 형식 다름"
+        out, skipped = [], 0
+        for idx, x in enumerate(rows, start=1):
+            try:
+                usd = float(x.get("saleAmt") or 0)
+            except (TypeError, ValueError):
+                continue
+            if usd <= 0:
+                continue
+            name = clean(x.get("prdtName") or "")
+            if len(name) < 4:
+                continue
+            cat = oy_jp_cat(name)
+            if cat == "기타":
+                skipped += 1          # 식품·치약·패치 등 화장품이 아닌 것
+                continue
+            jp_price = int(round(usd * usd_jpy))
+            if brand_jp := clean(x.get("brandName") or ""):
+                if brand_jp.lower() in OY_FOREIGN_BRANDS:
+                    skipped += 1      # 한국 브랜드가 아닌 것 (역직구 대상 아님)
+                    continue
+            img = ""
+            if x.get("imagePath"):
+                img = OY_CDN + str(x.get("imagePath")).lstrip("/") + "?RS=500x500&AR=0&SF=webp&QT=80"
+            brand_jp = clean(x.get("brandName") or "")
+            brand_kr = brand_kr_of(brand_jp) or (x.get("korBrandName") or "").strip()
+            score = x.get("avgScore")
+            it = {
+                "id": "oyjp-" + str(x.get("prdtNo")), "src": "oyjp",
+                "brand_jp": brand_jp, "brand_kr": brand_kr,
+                "name": name, "kr_hint": clean(x.get("korPrdtName") or ""),
+                "cat": cat, "jp_price": None, "oy_jpy": jp_price, "price_text": f"${usd:.2f} ≈ ¥{jp_price:,}",
+                "rank": idx, "score": float(score) if score else None,
+                "reviews": int(x.get("reviewCnt") or 0),
+                "img": img, "url": f"{OY_BASE}/product/detail?prdtNo={x.get('prdtNo')}",
+                "pop": True, "new": False,
+            }
+            if str(x.get("soldOutYn") or "").upper() == "Y":
+                it["jp_soldout"] = True
+            out.append(it)
+        if verbose:
+            print(f"  올리브영 Japan TopOrders: {len(rows)}개 중 화장품 {len(out)}개(비화장품 {skipped}개 제외) · USD→JPY {usd_jpy:.1f}")
+        return out, "; ".join(notes[:2])
+    except Exception as exc:  # noqa: BLE001
+        return [], type(exc).__name__
+
+
+# ---------------------------------------------------------------- ② 한국 면세점 Japan 베스트셀러
+# 롯데면세점(jpn.lottedfs.com)·신라면세점(www.shilladfs.com/estore/kr/ja)의 일본어 사이트가
+# 공개하는 베스트셀러 순위를 읽는다. 한국 브랜드만 남긴다(역직구 대상). 순위표에 가격은 면세점
+# 달러(≈엔) 가격만 있어 일본 판매가(jp_price)는 Qoo10 Japan 검색에서 같은 상품·용량의 가격을 찾아 쓴다.
+LOTTE_MAIN = "https://jpn.lottedfs.com/kr/shopmain/rankingTrending/main"
+LOTTE_AJAX = "https://jpn.lottedfs.com/kr/shopmain/rankingTrending/getPrdBestPageListAjax"
+LOTTE_CATS = [("10031762", "スキンケア", "스킨케어"), ("10031768", "メイクアップ", "메이크업"),
+              ("10031774", "香水/ボディ/ヘア", "향수·바디·헤어"), ("10079709", "ビューティーデバイス", "뷰티 디바이스")]
+LOTTE_PAGE_CNT = 60
+SHILLA_BEST = "https://www.shilladfs.com/estore/kr/ja/e/bestshop?type={}&mc={}"
+SHILLA_TABS = [("selling", 1, "판매베스트"), ("interest", 2, "찜베스트"), ("review", 3, "리뷰베스트")]
+
+# 면세점 일본어 표기(브랜드) → 한국 브랜드명. 여기 없으면 brand_kr_of 로 보완한다.
+DUTY_BRAND_KR = {
+    "ヘラ": "헤라", "hera": "헤라", "ノンフィクション": "논픽션", "nonfiction": "논픽션",
+    "aestura": "에스트라", "エストラ": "에스트라", "リジュラン": "리쥬란", "rejuran": "리쥬란",
+    "lgプラエル": "LG프라엘", "lg pral": "LG프라엘", "プラエル": "LG프라엘", "lg pra.l": "LG프라엘",
+    "ヨンジャク": "연작", "yunjac": "연작", "エルツティン": "아르즈틴", "arztin": "아르즈틴",
+    "メディヒール": "메디힐", "mediheal": "메디힐", "ジョンセンムル": "정샘물", "jungsaemmool": "정샘물",
+    "デュイセル": "듀이셀", "dewycel": "듀이셀", "ザ・セム": "더샘", "the saem": "더샘", "ザセム": "더샘",
+    "sw19": "SW19", "ソルファス": "설화수", "sulwhasoo": "설화수", "バニラコ": "바닐라코", "banila co": "바닐라코",
+    "メディキューブ": "메디큐브", "medicube": "메디큐브", "スキンフード": "스킨푸드", "skinfood": "스킨푸드",
+    "ホリカホリカ": "홀리카홀리카", "holika holika": "홀리카홀리카", "ダルバ": "달바", "d'alba": "달바",
+    "ウェイクメイク": "웨이크메이크", "wakemake": "웨이크메이크", "ラウンドラボ": "라운드랩", "round lab": "라운드랩",
+    "トリデン": "토리든", "torriden": "토리든", "アヌア": "아누아", "anua": "아누아",
+    "セリマックス": "셀리맥스", "celimax": "셀리맥스", "スキン1004": "스킨1004", "skin1004": "스킨1004",
+    "クリオ": "클리오", "clio": "클리오", "エチュード": "에뛰드", "etude": "에뛰드",
+    "イニスフリー": "이니스프리", "innisfree": "이니스프리", "ラネージュ": "라네즈", "laneige": "라네즈",
+}
+
+
+def duty_brand_kr(brand, name=""):
+    txt = f"{brand} {name}".lower()
+    for k, v in DUTY_BRAND_KR.items():
+        if k.lower() in txt:
+            return v
+    return brand_kr_of(brand) or brand_kr_of(name)
+
+
+JP_GENERIC_TOKENS = {"アワード", "企画", "単品", "限定", "免税", "エディション", "モデル", "カラー", "サイズ",
+                     "本体", "正規品", "公式", "新商品", "リニューアル", "ギフト", "デラックス", "new", "ニュー"}
+DF_SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ml|mL|ML|L|g|G|kg|枚|包|本|個|pcs|PCS)")
+DF_UNIT_GROUP = {"ml": "ml", "l": "ml", "g": "g", "kg": "g", "枚": "sheet", "包": "pack",
+                 "本": "piece", "個": "piece", "pcs": "piece"}
+
+
+def _df_sizes(text):
+    out = set()
+    for m in DF_SIZE_RE.finditer(text or ""):
+        num, unit = float(m.group(1)), m.group(2).lower()
+        grp = DF_UNIT_GROUP.get(unit)
+        if not grp:
+            continue
+        if unit == "l":
+            num *= 1000
+        elif unit == "kg":
+            num *= 1000
+        out.add((grp, num))
+    return out
+
+
+def _df_size_ok(target, cand):
+    ts, cs = _df_sizes(target), _df_sizes(cand)
+    if not ts or not cs:
+        return True
+    return any(t == c and abs(v - w) < 0.01 for t, v in ts for c, w in cs)
+
+
+def _df_tokens(text):
+    s = re.sub(r"[★☆]", " ", text or "")
+    s = re.sub(r"[\[\]【】()（）/]", " ", s)
+    out = []
+    for w in re.split(r"\s+", s):
+        w = w.strip("・,.- ")
+        if len(w) < 2 or re.fullmatch(r"[\d.,%]+", w):
+            continue
+        if re.match(r"^[\d.,]+(ml|g|kg|cm|枚|個|包|種|色|本)", w, re.I) and len(w) <= 6:
+            continue
+        if w in JP_GENERIC_TOKENS or w.lower() in JP_GENERIC_TOKENS:
+            continue
+        if w not in out:
+            out.append(w)
+    return out
+
+
+def _qoo10_raw(body):
+    """Qoo10 모바일 검색 HTML → [{name, price, brand}] (브랜드 인식과 무관하게 모든 카드)."""
+    out = []
+    for m in re.finditer(r'<li data_gd_no="(\d+)"(.*?)</li>', body, re.S):
+        blk = m.group(2)
+        mt = re.search(r'list_v2_title">([^<]*)<', blk)
+        mp = re.search(r'price_final_value">([\d,]+)<', blk)
+        mb = re.search(r'common_ui_seller_brand[^"]*">([^<]*)<', blk)
+        if not (mt and mp):
+            continue
+        try:
+            price = int(mp.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        out.append({"name": clean(mt.group(1)), "price": price,
+                    "brand": clean(mb.group(1)) if mb else ""})
+    return out
+
+
+def qoo10_price_lookup(name, brand_jp, brand_kr=""):
+    """Qoo10 Japan 검색에서 같은 상품·용량을 찾아 (가격, 상품명) 을 돌려준다. 못 찾으면 None.
+
+    브랜드가 맞고, 용량(ml·g·枚)이 겹치고, 이름 낱말이 가장 많이 겹치는 후보를 고른다.
+    같은 점수 후보가 여럿이면 가격 중앙값을 쓴다(번들·오기 한 건이 대표값을 흔들지 않게).
+    """
+    bk = brand_kr or duty_brand_kr(brand_jp, name) or ""
+    aliases = {k.lower() for k, v in DUTY_BRAND_KR.items() if v == bk}
+    aliases.update(a.lower() for a in JP_BRAND_ALIASES.get(bk, ()))
+    if brand_jp:
+        aliases.add(brand_jp.lower())
+    if not aliases:
+        return None
+    aliases = sorted(aliases, key=len, reverse=True)
+    toks = [t for t in _df_tokens(name) if not any(t.lower() in a or a in t.lower() for a in aliases)]
+    queries = []
+    if toks:
+        queries.append((brand_jp + " " + " ".join(toks[:2])).strip())
+        if len(toks) > 1:
+            queries.append((brand_jp + " " + toks[0]).strip())
+    queries.append(brand_jp.strip())
+    seen_q = set()
+    for q in [x for x in queries if x and x not in seen_q][:3]:
+        seen_q.add(q)
+        url = QOO10_AJAX.format(page=1, sort="11", kw=quote(q))
+        body, status = curl_get(url, QOO10_H)
+        if status != 200 or not body:
+            continue
+        pool = []
+        for c in _qoo10_raw(body):
+            txt = (c["name"] + " " + c["brand"]).lower()
+            if not any(a in txt for a in aliases):
+                continue
+            if not _df_size_ok(name, c["name"]):
+                continue
+            score = sum(1 for t in toks if t.lower() in c["name"].lower())
+            if toks and score < min(2, len(toks)):
+                continue
+            pool.append((score, c))
+        if not pool:
+            time.sleep(0.5)
+            continue
+        best = max(s for s, _ in pool)
+        top = [c for s, c in pool if s == best and c["price"] >= 100]
+        if not top:
+            continue
+        mids = sorted(c["price"] for c in top)
+        med = mids[len(mids) // 2]
+        core = [c for c in top if med * 0.4 <= c["price"] <= med * 2.5] or top
+        core.sort(key=lambda c: c["price"])
+        pick = core[len(core) // 2]
+        return int(pick["price"]), pick["name"]
+    return None
+
+
+def _parse_lotte_bestseller(text):
+    out = []
+    for blk in re.split(r"<li>", text)[1:]:
+        m_prd = re.search(r'class="prdNoHidden" value="(\d+)"', blk)
+        m_name = re.search(r'<span class="name">(.*?)</span>', blk, re.S)
+        if not (m_prd and m_name):
+            continue
+        m_brand = re.search(r'<span class="brand">\s*<i[^>]*>(.*?)</i>', blk, re.S)
+        m_rank = re.search(r'class="unit_no">(\d+)<', blk)
+        m_p2 = re.search(r'<strong class="price02">(.*?)</strong>', blk, re.S)
+        m_p3 = re.search(r'<span class="price03">(.*?)</span>', blk, re.S)
+        m_rev = re.search(r'<span class="total">\(([\d,]+)\)', blk)
+        m_img = re.search(r'<img class="Layzimg"[^>]*src="([^"]+)"', blk)
+        brand = clean(m_brand.group(1)) if m_brand else ""
+        name = clean(m_name.group(1))
+        bk = duty_brand_kr(brand, name)
+        if not bk:
+            continue
+        out.append({
+            "id": "lotte-" + m_prd.group(1), "src": "dutyfree", "shop": "롯데면세점",
+            "brand_jp": brand, "brand_kr": bk, "name": name, "cat": guess_cat(name),
+            "rank": int(m_rank.group(1)) if m_rank else None,
+            "reviews": int(m_rev.group(1).replace(",", "")) if m_rev else None,
+            "img": m_img.group(1) if m_img else "",
+            "price_text": f"{clean(m_p2.group(1)) if m_p2 else ''} ({clean(m_p3.group(1)) if m_p3 else ''})".strip(),
+            "url": "https://jpn.lottedfs.com/kr/product/productDetail?prdNo=" + m_prd.group(1),
+        })
+    return out
+
+
+def _parse_shilla_bestseller(text, label):
+    out = []
+    for m in re.finditer(r'<li>\s*<a href="/estore/kr/ja/p/(\d+)"[^>]*>(.*?)</a>', text, re.S):
+        code, blk = m.group(1), m.group(2)
+        m_brand = re.search(r'<li class="tit">(.*?)</li>', blk, re.S)
+        m_name = re.search(r'<li class="tit">.*?</li>\s*<li>(.*?)</li>', blk, re.S)
+        if not (m_brand and m_name):
+            continue
+        m_rank = re.search(r'<span class="number[^"]*">(\d+)<', blk)
+        m_sale = re.search(r'<em class="sale">(.*?)</em>', blk, re.S) or re.search(r'<span class="regular">(.*?)</span>', blk, re.S)
+        m_won = re.search(r'<li class="won">\((.*?)\)</li>', blk, re.S)
+        m_img = re.search(r'data-original="([^"]+)"', blk)
+        brand = clean(m_brand.group(1))
+        name = clean(m_name.group(1))
+        bk = duty_brand_kr(brand, name)
+        if not bk:
+            continue
+        out.append({
+            "id": "shilla-" + code, "src": "dutyfree", "shop": "신라면세점",
+            "brand_jp": brand.split("/")[0].strip(), "brand_kr": bk, "name": name, "cat": guess_cat(name),
+            "rank": int(m_rank.group(1)) if m_rank else None, "rank_cat": label, "reviews": None,
+            "img": m_img.group(1) if m_img else "",
+            "price_text": f"{clean(m_sale.group(1)) if m_sale else ''} ({clean(m_won.group(1)) if m_won else ''})".strip(),
+            "url": "https://www.shilladfs.com/estore/kr/ja/p/" + code,
+        })
+    return out
+
+
+def collect_dutyfree(verbose=False):
+    """② 롯데·신라면세점 일본어 사이트 베스트셀러(한국 브랜드만) → (상품, 비고)."""
+    notes, items = [], []
+    # --- 롯데면세점 (일본어 사이트) 베스트셀러
+    try:
+        s = requests.Session()
+        s.get(LOTTE_MAIN, headers=JP_H, timeout=25)
+        hj = dict(JP_H)
+        hj.update({"Content-Type": "application/json", "Referer": LOTTE_MAIN, "X-Requested-With": "XMLHttpRequest"})
+        for code, cjp, cko in LOTTE_CATS:
+            body = {"srchSctNo": [code], "srchCnt": LOTTE_PAGE_CNT,
+                    "pagingInfo": {"cntPerPage": LOTTE_PAGE_CNT, "curPageNo": 1},
+                    "returnUrl": "shopMain/rankingTrending/fragments/commonPrdArea"}
+            try:
+                rr = s.post(LOTTE_AJAX, headers=hj, data=json.dumps(body), timeout=25)
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"롯데 {cko}:{type(exc).__name__}")
+                continue
+            if rr.status_code != 200 or "<li>" not in rr.text:
+                notes.append(f"롯데 {cko}:HTTP {rr.status_code}")
+                continue
+            got = _parse_lotte_bestseller(rr.text)
+            if verbose:
+                print(f"  롯데면세점 {cjp}: {LOTTE_PAGE_CNT}개 중 한국 브랜드 {len(got)}개")
+            items.extend(got)
+    except Exception as exc:  # noqa: BLE001
+        notes.append(f"롯데:{type(exc).__name__}")
+    # --- 신라면세점 (일본어 사이트) 베스트셀러
+    try:
+        for tp, mc, label in SHILLA_TABS:
+            try:
+                rr = requests.get(SHILLA_BEST.format(tp, mc), headers=JP_H, timeout=25)
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"신라 {label}:{type(exc).__name__}")
+                continue
+            if rr.status_code != 200:
+                notes.append(f"신라 {label}:HTTP {rr.status_code}")
+                continue
+            got = _parse_shilla_bestseller(rr.text, label)
+            if verbose:
+                print(f"  신라면세점 {label}: 한국 브랜드 {len(got)}개")
+            items.extend(got)
+    except Exception as exc:  # noqa: BLE001
+        notes.append(f"신라:{type(exc).__name__}")
+    # 같은 상품이 여러 카테고리·탭에 나오면 한 번만
+    seen = {}
+    for it in items:
+        if it["id"] not in seen:
+            seen[it["id"]] = it
+    out = list(seen.values())
+    for i, it in enumerate(out, start=1):
+        it["rank"] = i
+    # 일본 판매가 — Qoo10 Japan 검색으로 같은 상품·용량 가격을 찾는다(enrich_jp_prices 에서 채운다).
+    for it in out:
+        it.pop("jp_price", None)
+    return out, "; ".join(notes[:2])
+
+
+def enrich_jp_prices(items, budget_s=170, verbose=False):
+    """새 수집원(올리브영 Japan·면세점) 상품의 일본 판매가를 Qoo10 Japan 검색으로 찾아 채운다.
+
+    못 찾은 상품은 뺀다(미확인 상품 숨김 규칙). 시간 예산을 넘기면 남은 상품도 뺀다.
+    """
+    filled, out = 0, []
+    t0 = time.time()
+    for it in items:
+        got = None
+        if time.time() - t0 <= budget_s:
+            try:
+                got = qoo10_price_lookup(it["name"], it.get("brand_jp") or "", it.get("brand_kr") or "")
+            except Exception:  # noqa: BLE001
+                got = None
+            if got:
+                it["jp_price"] = got[0]
+                it["jp_match"] = got[1][:80]
+                filled += 1
+            time.sleep(0.35)
+        if it.get("jp_price"):
+            it["pop"] = True
+            it["new"] = False
+            out.append(it)
+    if verbose:
+        print(f"  Qoo10 Japan 일본 판매가 매칭: {filled}/{len(items)}개 (못 찾은 {len(items) - len(out)}개 제외)")
+    return out, filled, len(items) - len(out)
 
 
 # ---------------------------------------------------------------- 일본 현지 버즈
@@ -1041,7 +1553,7 @@ def collect_buzz(items, sources, max_queries=BUZZ_MAX, gap=BUZZ_GAP, verbose=Fal
     오래전에 본 상품 순으로 돌리고(회전), 이번에 못 본 상품은 직전 점수를 그대로 쓴다.
     """
     prev_items = prev_items or {}
-    order = {"cosme": 0, "lips": 1, "qoo10": 2, "amazon": 3}
+    order = {"cosme": 0, "lips": 1, "qoo10": 2, "oyjp": 3, "dutyfree": 4, "amazon": 5}
     cands = []
     for it in items:
         q, brand = buzz_query(it)
@@ -1382,6 +1894,13 @@ def kr_queries(it):
     ko = ko_name(it.get("name") or "")
     cat = (it.get("type_kr") or "").strip()
 
+    # 올리브영 Japan 상품처럼 한국 판매명(kr_hint)을 알고 있으면 그것부터 검색한다.
+    hint_words = []
+    for w in re.findall(r"[가-힣A-Za-z0-9]+", (it.get("kr_hint") or "")):
+        if len(w) >= 2 and w != brand and w not in hint_words \
+                and not any(g in w for g in ("기획", "증정", "한정", "어워즈")):
+            hint_words.append(w)
+
     # 이름에서 뽑은 한국어 낱말(상품명 통째 대응 결과)을 이름 순서대로 모은다.
     found = [(m.start(), m.group(0)) for m in re.finditer(r"[가-힣][가-힣0-9]*", ko)]
     low = ko.lower()
@@ -1404,6 +1923,9 @@ def kr_queries(it):
             latin.append(w)
 
     out = []
+    if brand and hint_words:
+        out.append(" ".join([brand] + hint_words[:4]))
+        out.append(" ".join([brand] + hint_words[:2]))
     if brand and toks:
         out.append(" ".join([brand] + toks[:3] + ([cat] if cat and len(toks) < 2 and cat not in toks else [])))
     if brand and latin and cat:
@@ -1792,6 +2314,8 @@ def main() -> int:
     ap.add_argument("--no-cosme", action="store_true")
     ap.add_argument("--no-qoo10", action="store_true", help="Qoo10 Japan 수집 건너뛰기")
     ap.add_argument("--no-lips", action="store_true", help="LIPS 수집 건너뛰기")
+    ap.add_argument("--no-oyjp", action="store_true", help="올리브영 Japan 베스트 수집 건너뛰기")
+    ap.add_argument("--no-dutyfree", action="store_true", help="한국 면세점 Japan 베스트 수집 건너뛰기")
     ap.add_argument("--no-new", action="store_true", help="신상(Amazon 발매일 순) 수집 건너뛰기")
     ap.add_argument("--no-buzz", action="store_true", help="일본 현지 버즈(Yahoo! JAPAN·Google Japan) 수집 건너뛰기")
     ap.add_argument("--max-buzz", type=int, default=BUZZ_MAX,
@@ -1804,7 +2328,11 @@ def main() -> int:
     ap.add_argument("--max-stock-kr", type=int, default=25,
                     help="한국 소싱처 품절을 확인할 상품 수 (0=확인 안 함)")
     ap.add_argument("--gap", type=float, default=2.2, help="@cosme 요청 간격(초)")
+    ap.add_argument("--budget", type=int, default=int(os.environ.get("JP_MARKET_BUDGET_S", "960")),
+                    help="전체 실행 시간 예산(초). 워크플로 20분 제한 전에 남는 단계를 점는다")
     args = ap.parse_args()
+    global _DEADLINE
+    _DEADLINE = time.time() + args.budget
 
     prev = load_prev(args.out)
     prev_items = {it["id"]: it for it in prev.get("items", [])}
@@ -1858,11 +2386,54 @@ def main() -> int:
         items.extend(q_items)
 
     # 4) LIPS — 韓国コスメ 20·30대 랭킹(최신 발매일이면 신상으로도)
-    if not args.no_lips:
+    if not args.no_lips and time_left() > 540:
         l_items, l_err = collect_lips(verbose=args.verbose)
         sources.append({"id": "lips", "label": "LIPS 韓国コスメ 랭킹",
                         "ok": bool(l_items), "total": len(l_items), "note": l_err or "정상"})
         items.extend(l_items)
+
+    # 4-1) 올리브영 Japan — 일본 고객 베스트셀러(명동 등 올리브영 화장품 매장 일본인 판매 우수)
+    new_src_items = []
+    oy_items, oy_err = [], ""
+    oy_ran = bool(not args.no_oyjp and time_left() > 480)
+    if oy_ran:
+        oy_items, oy_err = collect_oyjp(verbose=args.verbose)
+        new_src_items.extend(oy_items)
+
+    # 4-2) 한국 면세점 Japan — 롯데·신라면세점 일본어 사이트 베스트셀러(한국 브랜드만)
+    df_items, df_err = [], ""
+    df_ran = bool(not args.no_dutyfree and time_left() > 420)
+    if df_ran:
+        df_items, df_err = collect_dutyfree(verbose=args.verbose)
+        new_src_items.extend(df_items)
+
+    # 두 새 조건 상품의 일본 판매가는 Qoo10 Japan 검색으로 같은 상품·용량 가격을 찾아 채운다.
+    oy_final, df_final = [], []
+    if new_src_items:
+        lp_budget = max(15, min(200, int(time_left() - 400)))
+        # 예산이 중간에 끊겨도 한쪽 조건만 먼저 끝나지 않도록 번갈아 조회한다.
+        oy_q = [it for it in new_src_items if it.get("src") == "oyjp"]
+        df_q = [it for it in new_src_items if it.get("src") == "dutyfree"]
+        mixed = []
+        for i in range(max(len(oy_q), len(df_q))):
+            if i < len(oy_q):
+                mixed.append(oy_q[i])
+            if i < len(df_q):
+                mixed.append(df_q[i])
+        new_src_items, lp_filled, lp_dropped = enrich_jp_prices(mixed, budget_s=lp_budget, verbose=args.verbose)
+        oy_final = [it for it in new_src_items if it.get("src") == "oyjp"]
+        df_final = [it for it in new_src_items if it.get("src") == "dutyfree"]
+        items.extend(new_src_items)
+    if oy_ran:
+        sources.append({"id": "oyjp", "label": "올리브영 Japan 베스트(일본 배송)",
+                        "ok": bool(oy_final), "total": len(oy_items), "shown": len(oy_final),
+                        "note": oy_err or ("정상" if oy_final else "일본 판매가 매칭 실패")})
+    if df_ran:
+        sources.append({"id": "dutyfree", "label": "한국 면세점 Japan 베스트(롯데·신라)",
+                        "ok": bool(df_final), "total": len(df_items), "shown": len(df_final),
+                        "note": df_err or ("정상" if df_final else "일본 판매가 매칭 실패")})
+
+    # 중복 제거 (같은 id) — 다른 수집원이 같은 상품을 들고 오면 앞의 것을 남긴다.
 
     # 중복 제거 (같은 id) — 다른 수집원이 같은 상품을 들고 오면 앞의 것을 남긴다.
     dedup = {}
@@ -1882,9 +2453,10 @@ def main() -> int:
 
     # 5-1) 일본 현지 버즈 — Yahoo! JAPAN 실시간 검색(X) · Google Japan 자동완성/트렌드
     buzz_info = {}
-    if not args.no_buzz:
+    if not args.no_buzz and time_left() > 340:
         try:
-            buzz_info = collect_buzz(items, sources, max_queries=args.max_buzz, verbose=args.verbose,
+            bq = args.max_buzz if time_left() > 470 else min(args.max_buzz, 60)
+            buzz_info = collect_buzz(items, sources, max_queries=bq, verbose=args.verbose,
                                      prev_items=prev_items, started=started)
         except Exception as exc:  # noqa: BLE001  — 버즈가 실패해도 목록 수집은 계속한다
             print(f"  ! 현지 버즈 수집 실패: {type(exc).__name__}", file=sys.stderr)
@@ -1903,7 +2475,7 @@ def main() -> int:
     for idx in order:
         it = items[idx]
         old = prev_items.get(it["id"], {})
-        if tried >= args.max_naver or NAVER_STATE["blocked"]:
+        if tried >= args.max_naver or NAVER_STATE["blocked"] or time_left() < 150:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
             it["kr_bundle"] = old.get("kr_bundle")
@@ -1968,7 +2540,7 @@ def main() -> int:
     if not args.no_stock and args.max_stock_kr > 0:
         checked = 0
         for it in dedup.values():
-            if checked >= args.max_stock_kr:
+            if checked >= args.max_stock_kr or time_left() < 80:
                 break
             url = it.get("kr_url") or ""
             if not KR_SHOP_HOST_RE.match(url) or not it.get("kr_price"):
@@ -1984,7 +2556,7 @@ def main() -> int:
     if not args.no_stock:
         sold = 0
         for it in dedup.values():
-            if it.get("src") != "amazon" or not it.get("url") or sold >= args.max_stock:
+            if it.get("src") != "amazon" or not it.get("url") or sold >= args.max_stock or time_left() < 50:
                 continue
             flag = amazon_soldout(it["url"])
             if flag is not None:
@@ -2002,7 +2574,7 @@ def main() -> int:
             else:
                 it.pop("kr_excluded", None)
 
-    order = {"cosme": 0, "lips": 1, "qoo10": 2, "amazon": 3}
+    order = {"cosme": 0, "lips": 1, "qoo10": 2, "oyjp": 3, "dutyfree": 4, "amazon": 5}
 
     def sort_key(x):
         # 현지 버즈가 세게 붙은 상품을 사이트 랭킹보다 앞에 둔다(20점 단위 묶음 — 랭킹도 함께 본다).
@@ -2011,9 +2583,9 @@ def main() -> int:
         buzz = -((x.get("bz") or 0) // 20)
         if x.get("src") == "cosme":
             return (0, no_kr, buzz, x.get("rank") or 99)
-        if x.get("src") in ("lips", "qoo10"):
+        if x.get("src") in ("lips", "qoo10", "oyjp", "dutyfree"):
             return (order.get(x.get("src"), 4), no_kr, buzz, x.get("rank") or 99)
-        return (3, no_kr, buzz, -(x.get("reviews") or 0))
+        return (order.get("amazon", 5), no_kr, buzz, -(x.get("reviews") or 0))
 
     final_items = sorted(dedup.values(), key=sort_key)
 
