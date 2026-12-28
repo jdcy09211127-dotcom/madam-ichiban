@@ -26,7 +26,7 @@ jp-market/data/latest.json 을 갱신한다. 피클 티켓을 쓰지 않고 GitH
      신라면세점(www.shilladfs.com/estore/kr/ja) 베스트 상품(판매·찜·리뷰). 한국 브랜드만 남긴다.
      면세점 가격은 달러(≈엔)라 일본 판매가(jp_price)는 Qoo10 Japan 검색에서 같은 상품·용량의
      가격을 찾아 [8)·9) 공통으로] 채우고, 못 찾은 상품은 뺀다(미확인 숨김).
-  10) 실행 시간 예산 --budget(기본 960초=16분) — 워크플로 20분 제한 전에 남는 단계를 접거나
+  10) 실행 시간 예산 --budget(기본 1020초=17분) — 워크플로 20분 제한 전에 남는 단계를 접거나
      줄인다. Amazon 이 연속으로 결과 0(로봇 페이지)이면 그 실행의 Amazon 수집을 접는다.
 
   * Qoo10은 HTTP/1.1 요청을 '접근 제한' 페이지로 돌려보내므로 curl --http2 로 받는다.
@@ -2187,7 +2187,7 @@ def naver_price(item, max_queries=4):
         got = pick_kr(item, naver_search(q))
         if got:
             return got[0], got[1], got[2], q, got[3], got[4]
-        time.sleep(0.4)
+        time.sleep(0.3)
     return None
 
 
@@ -2328,7 +2328,7 @@ def main() -> int:
     ap.add_argument("--max-stock-kr", type=int, default=25,
                     help="한국 소싱처 품절을 확인할 상품 수 (0=확인 안 함)")
     ap.add_argument("--gap", type=float, default=2.2, help="@cosme 요청 간격(초)")
-    ap.add_argument("--budget", type=int, default=int(os.environ.get("JP_MARKET_BUDGET_S", "960")),
+    ap.add_argument("--budget", type=int, default=int(os.environ.get("JP_MARKET_BUDGET_S", "1020")),
                     help="전체 실행 시간 예산(초). 워크플로 20분 제한 전에 남는 단계를 점는다")
     args = ap.parse_args()
     global _DEADLINE
@@ -2469,15 +2469,20 @@ def main() -> int:
         NAVER_STATE["blocked"] = True
         print("  ! 네이버 쇼핑 접속 차단 — 한국 최저가 조회를 건너뜁니다", file=sys.stderr)
     def _naver_order(i):
-        # 이전 파일에 한국 최저가가 있는 상품은 뒤로 — 새로 들어온 상품(새 조건·신상)부터 조회한다.
-        old = prev_items.get(items[i]["id"], {})
-        return (1 if old.get("kr_price") else 0, old.get("kr_at") or "")
+        # 1) 이전 파일에 한국 최저가가 없는 상품 먼저 — 그중에서도 새 조건(올리브영 Japan·면세점)을 맨 앞에,
+        # 2) 나머지는 오래된 순서. 이전 값이 있으면 나중에 돌리며 옮긴다.
+        it = items[i]
+        old = prev_items.get(it["id"], {})
+        if old.get("kr_price"):
+            return (1, 0, old.get("kr_at") or "")
+        pri = 0 if it.get("src") in ("oyjp", "dutyfree") else 1
+        return (0, pri, old.get("kr_at") or "")
 
     order = sorted(range(len(items)), key=_naver_order)
     for idx in order:
         it = items[idx]
         old = prev_items.get(it["id"], {})
-        if tried >= args.max_naver or NAVER_STATE["blocked"] or time_left() < 150:
+        if tried >= args.max_naver or NAVER_STATE["blocked"] or time_left() < 90:
             it["kr_price"] = old.get("kr_price")
             it["kr_name"] = old.get("kr_name")
             it["kr_bundle"] = old.get("kr_bundle")
@@ -2505,7 +2510,7 @@ def main() -> int:
             it["kr_url"] = old.get("kr_url")
             it["kr_query"] = old.get("kr_query") or (kr_queries(it)[0] if kr_queries(it) else "")
             it["kr_at"] = old.get("kr_at")
-        time.sleep(0.45)
+        time.sleep(0.3)
     sources.append({"id": "naver", "label": "네이버 쇼핑 최저가", "ok": naver_ok > 0,
                     "matched": naver_ok, "tried": tried,
                     "note": "차단(403/418) — 이전 값 유지" if NAVER_STATE["blocked"] else ""})
@@ -2542,7 +2547,7 @@ def main() -> int:
     if not args.no_stock and args.max_stock_kr > 0:
         checked = 0
         for it in dedup.values():
-            if checked >= args.max_stock_kr or time_left() < 80:
+            if checked >= args.max_stock_kr or time_left() < 70:
                 break
             url = it.get("kr_url") or ""
             if not KR_SHOP_HOST_RE.match(url) or not it.get("kr_price"):
@@ -2558,7 +2563,7 @@ def main() -> int:
     if not args.no_stock:
         sold = 0
         for it in dedup.values():
-            if it.get("src") != "amazon" or not it.get("url") or sold >= args.max_stock or time_left() < 50:
+            if it.get("src") != "amazon" or not it.get("url") or sold >= args.max_stock or time_left() < 40:
                 continue
             flag = amazon_soldout(it["url"])
             if flag is not None:
