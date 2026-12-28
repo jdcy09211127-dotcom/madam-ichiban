@@ -2434,8 +2434,6 @@ def main() -> int:
                         "note": df_err or ("정상" if df_final else "일본 판매가 매칭 실패")})
 
     # 중복 제거 (같은 id) — 다른 수집원이 같은 상품을 들고 오면 앞의 것을 남긴다.
-
-    # 중복 제거 (같은 id) — 다른 수집원이 같은 상품을 들고 오면 앞의 것을 남긴다.
     dedup = {}
     for it in items:
         dedup.setdefault(it["id"], it)
@@ -2470,8 +2468,12 @@ def main() -> int:
     if not args.skip_naver and not NAVER_STATE["blocked"] and not naver_probe():
         NAVER_STATE["blocked"] = True
         print("  ! 네이버 쇼핑 접속 차단 — 한국 최저가 조회를 건너뜁니다", file=sys.stderr)
-    order = sorted(range(len(items)), key=lambda i: (1 if items[i].get("kr_price") else 0,
-                                                     items[i].get("kr_at") or ""))
+    def _naver_order(i):
+        # 이전 파일에 한국 최저가가 있는 상품은 뒤로 — 새로 들어온 상품(새 조건·신상)부터 조회한다.
+        old = prev_items.get(items[i]["id"], {})
+        return (1 if old.get("kr_price") else 0, old.get("kr_at") or "")
+
+    order = sorted(range(len(items)), key=_naver_order)
     for idx in order:
         it = items[idx]
         old = prev_items.get(it["id"], {})
